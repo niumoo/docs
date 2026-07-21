@@ -1,0 +1,202 @@
+{
+  "projectType": "general",
+  "projectName": "Java Notes",
+  "projectDescription": "A comprehensive Java learning resource covering core Java fundamentals, new features from Java 7–22, Spring Boot development, JVM internals, concurrency, performance analysis, and popular Java tooling.",
+  "theme": "maple",
+  "primaryColor": "#dc7c24",
+  "lightColor": "#21ac9f",
+  "darkColor": "#e1e3d7",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Java 基础",
+        "groups": [
+          {
+            "group": "入门",
+            "pages": [
+              "introduction",
+              "java-basics/jdk-jre-jvm",
+              "java-basics/data-types",
+              "java-basics/flow-control",
+              "java-basics/oop"
+            ]
+          },
+          {
+            "group": "核心 API",
+            "pages": [
+              "java-basics/string",
+              "java-basics/array",
+              "java-basics/collections",
+              "java-basics/io",
+              "java-basics/exception"
+            ]
+          },
+          {
+            "group": "Java 新特性",
+            "pages": [
+              "java-features/java8",
+              "java-features/java9-to-11",
+              "java-features/java12-to-17",
+              "java-features/java18-to-22"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "进阶专题",
+        "groups": [
+          {
+            "group": "并发编程",
+            "pages": [
+              "concurrency/threads",
+              "concurrency/locks-sync",
+              "concurrency/concurrent-collections",
+              "concurrency/thread-pool"
+            ]
+          },
+          {
+            "group": "JVM",
+            "pages": [
+              "jvm/memory-model",
+              "jvm/gc",
+              "jvm/class-loading",
+              "jvm/performance-tuning"
+            ]
+          },
+          {
+            "group": "性能分析",
+            "pages": [
+              "performance/overview",
+              "performance/jmh",
+              "performance/jfr-jmc",
+              "performance/arthas"
+            ]
+          },
+          {
+            "group": "JDK 源码",
+            "pages": [
+              "jdk-source/arraylist-linkedlist",
+              "jdk-source/hashmap",
+              "jdk-source/concurrenthashmap",
+              "jdk-source/copyonwritearraylist"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Spring Boot",
+        "groups": [
+          {
+            "group": "快速上手",
+            "pages": [
+              "springboot/quickstart",
+              "springboot/config",
+              "springboot/auto-config"
+            ]
+          },
+          {
+            "group": "Web 开发",
+            "pages": [
+              "springboot/web-static-template",
+              "springboot/web-filter-interceptor",
+              "springboot/web-exception",
+              "springboot/https"
+            ]
+          },
+          {
+            "group": "数据访问",
+            "pages": [
+              "springboot/jdbc-druid",
+              "springboot/jpa",
+              "springboot/mybatis",
+              "springboot/multiple-datasource"
+            ]
+          },
+          {
+            "group": "高级特性",
+            "pages": [
+              "springboot/starter",
+              "springboot/admin-monitor",
+              "springboot/multi-module",
+              "springboot/spring-ai-mcp"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "工具与生态",
+        "groups": [
+          {
+            "group": "常用工具库",
+            "pages": [
+              "tools/jackson",
+              "tools/guava",
+              "tools/httpclient5",
+              "tools/protobuf",
+              "tools/jcommander"
+            ]
+          },
+          {
+            "group": "测试",
+            "pages": [
+              "tools/junit5",
+              "tools/assert"
+            ]
+          },
+          {
+            "group": "消息与 IO",
+            "pages": [
+              "tools/io-models",
+              "tools/kafka",
+              "tools/activemq"
+            ]
+          },
+          {
+            "group": "其他专题",
+            "pages": [
+              "tools/rate-limiter",
+              "tools/jwt",
+              "tools/sqlite",
+              "tools/linux-tips"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Java 基础教程（数据类型、流程控制、面向对象、集合、IO）",
+    "Java 7–22 新特性全面介绍",
+    "Java 8 Lambda、Stream、函数接口、Optional 深度讲解",
+    "Java 并发编程（线程、锁、线程池、并发集合）",
+    "JVM 原理（内存模型、GC、类加载、性能调优）",
+    "JDK 核心源码分析（HashMap、ArrayList、ConcurrentHashMap 等）",
+    "Java 性能分析工具（JMH、JFR、JMC、Arthas、Async-Profiler）",
+    "Spring Boot 2.x 全系列教程（Web、数据访问、自动配置、多模块）",
+    "常用 Java 工具库教程（Jackson、Guava、HttpClient5、Protobuf）",
+    "消息中间件入门（Kafka、ActiveMQ、IO 通信模型）",
+    "限流算法与实现（令牌桶、漏桶、滑动窗口等）",
+    "Spring AI / MCP 协议开发入门"
+  ],
+  "publicApiSurface": [
+    "Java 8 Stream API",
+    "Java 8 Lambda & 函数接口（Function、Predicate、Supplier、BiFunction、UnaryOperator）",
+    "Java LocalDate / LocalDateTime",
+    "Java Optional",
+    "Java Collections（List、Map、Set）",
+    "Java IO（Files、Paths、BufferedReader、FileWriter）",
+    "Java 并发（Thread、synchronized、volatile、ReentrantLock、ThreadPoolExecutor）",
+    "Spring Boot 注解与配置",
+    "Spring Data JPA",
+    "MyBatis + PageHelper",
+    "Jackson ObjectMapper API",
+    "Guava 工具类",
+    "Apache HttpClient 5",
+    "JCommander CLI 解析",
+    "Protobuf 序列化",
+    "JUnit 5 测试注解",
+    "JMH 基准测试 API",
+    "Arthas 诊断命令",
+    "Spring AI MCP (Streamable HTTP)"
+  ]
+}

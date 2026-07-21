@@ -1,0 +1,389 @@
+---
+title: "Spring Boot 多数据源配置：主从分离实战"
+sidebarTitle: "多数据源"
+description: "详细介绍 Spring Boot 多数据源配置方案，涵盖手动 Bean 配置、AbstractRoutingDataSource 动态切换，以及 JPA 和 MyBatis 各自的多数据源适配方式。"
+---
+
+在实际生产环境中，单一数据源往往无法满足所有业务需求。读写分离可以将查询请求分散到只读副本，降低主库压力；多租户系统则需要为不同租户隔离数据。本文将介绍 Spring Boot 中配置多数据源的两种主流方案：**手动 Bean 配置**和**`AbstractRoutingDataSource` 动态路由**，并分别给出 JPA 和 MyBatis 的完整适配示例。
+
+## 何时需要多数据源
+
+<CardGroup cols={2}>
+  <Card title="读写分离" icon="arrows-split-up-and-left">
+    主库处理写操作，从库处理读操作，通过动态路由将 SELECT 查询发送到只读副本，提升吞吐量。
+  </Card>
+  <Card title="多租户隔离" icon="building">
+    每个租户拥有独立的数据库实例，根据当前请求的租户 ID 动态切换数据源，实现数据强隔离。
+  </Card>
+  <Card title="异构数据整合" icon="database">
+    业务需要同时操作 MySQL 主数据库和 PostgreSQL 报表数据库，两个数据源并存且相互独立。
+  </Card>
+  <Card title="遗留系统迁移" icon="arrow-right-arrow-left">
+    迁移过程中新旧数据库并行运行，部分模块已切换至新库，部分仍在旧库，需同时支持。
+  </Card>
+</CardGroup>
+
+## application.yml 配置两个数据源
+
+```yaml
+spring:
+  datasource:
+    primary:
+      url: jdbc:mysql://primary-host:3306/main_db?useSSL=false&serverTimezone=Asia/Shanghai
+      username: root
+      password: primary_password
+      driver-class-name: com.mysql.cj.jdbc.Driver
+      hikari:
+        maximum-pool-size: 20
+        minimum-idle: 5
+        pool-name: PrimaryPool
+
+    secondary:
+      url: jdbc:mysql://secondary-host:3306/replica_db?useSSL=false&serverTimezone=Asia/Shanghai
+      username: readonly
+      password: secondary_password
+      driver-class-name: com.mysql.cj.jdbc.Driver
+      hikari:
+        maximum-pool-size: 10
+        minimum-idle: 2
+        pool-name: SecondaryPool
+```
+
+## 方案一：手动配置 DataSource Bean
+
+这是最直接的方式，手动声明两个 `DataSource` Bean，并用 `@Primary` 标注主数据源：
+
+```java
+import com.zaxxer.hikari.HikariDataSource;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.jdbc.DataSourceBuilder;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Primary;
+import javax.sql.DataSource;
+
+@Configuration
+public class DataSourceConfig {
+
+    @Primary
+    @Bean("primaryDataSource")
+    @ConfigurationProperties(prefix = "spring.datasource.primary")
+    public DataSource primaryDataSource() {
+        return DataSourceBuilder.create().type(HikariDataSource.class).build();
+    }
+
+    @Bean("secondaryDataSource")
+    @ConfigurationProperties(prefix = "spring.datasource.secondary")
+    public DataSource secondaryDataSource() {
+        return DataSourceBuilder.create().type(HikariDataSource.class).build();
+    }
+}
+```
+
+<Tip>
+`@ConfigurationProperties(prefix = "...")` 会自动将 `application.yml` 中对应前缀下的属性绑定到 `DataSource`，无需手动逐一设置 url、username 等参数。
+</Tip>
+
+## 方案二：AbstractRoutingDataSource 动态切换
+
+`AbstractRoutingDataSource` 允许你在运行时根据上下文动态决定使用哪个数据源，非常适合读写分离场景。
+
+**第一步：定义数据源枚举和 ThreadLocal 上下文：**
+
+```java
+public enum DataSourceType {
+    PRIMARY, SECONDARY
+}
+
+public class DataSourceContextHolder {
+
+    private static final ThreadLocal<DataSourceType> CONTEXT =
+        new ThreadLocal<>();
+
+    public static void setPrimary() {
+        CONTEXT.set(DataSourceType.PRIMARY);
+    }
+
+    public static void setSecondary() {
+        CONTEXT.set(DataSourceType.SECONDARY);
+    }
+
+    public static DataSourceType get() {
+        DataSourceType type = CONTEXT.get();
+        return type == null ? DataSourceType.PRIMARY : type;
+    }
+
+    public static void clear() {
+        CONTEXT.remove();
+    }
+}
+```
+
+**第二步：实现 `AbstractRoutingDataSource`：**
+
+```java
+import org.springframework.jdbc.datasource.lookup.AbstractRoutingDataSource;
+
+public class RoutingDataSource extends AbstractRoutingDataSource {
+
+    @Override
+    protected Object determineCurrentLookupKey() {
+        // 返回当前线程的数据源 key
+        return DataSourceContextHolder.get();
+    }
+}
+```
+
+**第三步：将两个数据源注册到路由数据源：**
+
+```java
+@Configuration
+public class DataSourceConfig {
+
+    @Bean("primaryDataSource")
+    @ConfigurationProperties(prefix = "spring.datasource.primary")
+    public DataSource primaryDataSource() {
+        return DataSourceBuilder.create().type(HikariDataSource.class).build();
+    }
+
+    @Bean("secondaryDataSource")
+    @ConfigurationProperties(prefix = "spring.datasource.secondary")
+    public DataSource secondaryDataSource() {
+        return DataSourceBuilder.create().type(HikariDataSource.class).build();
+    }
+
+    @Primary
+    @Bean("routingDataSource")
+    public DataSource routingDataSource(
+            @Qualifier("primaryDataSource") DataSource primary,
+            @Qualifier("secondaryDataSource") DataSource secondary) {
+
+        RoutingDataSource routing = new RoutingDataSource();
+
+        Map<Object, Object> targetDataSources = new HashMap<>();
+        targetDataSources.put(DataSourceType.PRIMARY, primary);
+        targetDataSources.put(DataSourceType.SECONDARY, secondary);
+
+        routing.setTargetDataSources(targetDataSources);
+        routing.setDefaultTargetDataSource(primary);  // 默认使用主库
+        return routing;
+    }
+}
+```
+
+**第四步：通过 AOP 注解自动切换（推荐）：**
+
+```java
+// 自定义注解
+@Target({ElementType.METHOD, ElementType.TYPE})
+@Retention(RetentionPolicy.RUNTIME)
+public @interface UseSecondary {}
+
+// AOP 切面
+@Aspect
+@Component
+@Order(1)  // 优先级高于事务切面
+public class DataSourceAspect {
+
+    @Around("@annotation(com.example.demo.annotation.UseSecondary)")
+    public Object switchToSecondary(ProceedingJoinPoint joinPoint) throws Throwable {
+        try {
+            DataSourceContextHolder.setSecondary();
+            return joinPoint.proceed();
+        } finally {
+            DataSourceContextHolder.clear();  // 必须清理，防止连接池污染
+        }
+    }
+}
+```
+
+**在 Service 方法上使用：**
+
+```java
+@Service
+public class UserService {
+
+    @Autowired
+    private UserMapper userMapper;
+
+    // 写操作走主库（默认）
+    @Transactional
+    public User createUser(User user) {
+        userMapper.insert(user);
+        return user;
+    }
+
+    // 读操作走从库
+    @UseSecondary
+    public List<User> listUsers() {
+        return userMapper.selectAll();
+    }
+}
+```
+
+## JPA 多数据源配置
+
+JPA 场景需要为每个数据源分别配置 `EntityManagerFactory` 和 `TransactionManager`：
+
+```java
+@Configuration
+@EnableTransactionManagement
+@EnableJpaRepositories(
+    basePackages = "com.example.demo.repository.primary",
+    entityManagerFactoryRef = "primaryEntityManagerFactory",
+    transactionManagerRef = "primaryTxManager"
+)
+public class PrimaryJpaConfig {
+
+    @Primary
+    @Bean("primaryEntityManagerFactory")
+    public LocalContainerEntityManagerFactoryBean primaryEntityManagerFactory(
+            @Qualifier("primaryDataSource") DataSource dataSource,
+            EntityManagerFactoryBuilder builder) {
+        return builder
+            .dataSource(dataSource)
+            .packages("com.example.demo.entity.primary")  // 扫描实体类的包
+            .persistenceUnit("primaryPU")
+            .build();
+    }
+
+    @Primary
+    @Bean("primaryTxManager")
+    public PlatformTransactionManager primaryTxManager(
+            @Qualifier("primaryEntityManagerFactory")
+            LocalContainerEntityManagerFactoryBean factory) {
+        return new JpaTransactionManager(factory.getObject());
+    }
+}
+```
+
+```java
+@Configuration
+@EnableJpaRepositories(
+    basePackages = "com.example.demo.repository.secondary",
+    entityManagerFactoryRef = "secondaryEntityManagerFactory",
+    transactionManagerRef = "secondaryTxManager"
+)
+public class SecondaryJpaConfig {
+
+    @Bean("secondaryEntityManagerFactory")
+    public LocalContainerEntityManagerFactoryBean secondaryEntityManagerFactory(
+            @Qualifier("secondaryDataSource") DataSource dataSource,
+            EntityManagerFactoryBuilder builder) {
+        return builder
+            .dataSource(dataSource)
+            .packages("com.example.demo.entity.secondary")
+            .persistenceUnit("secondaryPU")
+            .build();
+    }
+
+    @Bean("secondaryTxManager")
+    public PlatformTransactionManager secondaryTxManager(
+            @Qualifier("secondaryEntityManagerFactory")
+            LocalContainerEntityManagerFactoryBean factory) {
+        return new JpaTransactionManager(factory.getObject());
+    }
+}
+```
+
+指定事务管理器：
+
+```java
+// 主库事务（默认）
+@Transactional(transactionManager = "primaryTxManager")
+public User createUser(User user) { ... }
+
+// 从库事务（只读）
+@Transactional(transactionManager = "secondaryTxManager", readOnly = true)
+public List<User> listUsers() { ... }
+```
+
+## MyBatis 多数据源配置
+
+MyBatis 场景需要为每个数据源分别配置 `SqlSessionFactory`：
+
+```java
+@Configuration
+@MapperScan(
+    basePackages = "com.example.demo.mapper.primary",
+    sqlSessionFactoryRef = "primarySqlSessionFactory"
+)
+public class PrimaryMyBatisConfig {
+
+    @Primary
+    @Bean("primarySqlSessionFactory")
+    public SqlSessionFactory primarySqlSessionFactory(
+            @Qualifier("primaryDataSource") DataSource dataSource) throws Exception {
+        SqlSessionFactoryBean factory = new SqlSessionFactoryBean();
+        factory.setDataSource(dataSource);
+
+        // 配置 XML Mapper 路径
+        PathMatchingResourcePatternResolver resolver =
+            new PathMatchingResourcePatternResolver();
+        factory.setMapperLocations(
+            resolver.getResources("classpath:mapper/primary/*.xml"));
+
+        // MyBatis 全局配置
+        org.apache.ibatis.session.Configuration config =
+            new org.apache.ibatis.session.Configuration();
+        config.setMapUnderscoreToCamelCase(true);
+        factory.setConfiguration(config);
+
+        return factory.getObject();
+    }
+
+    @Primary
+    @Bean("primaryTxManager")
+    public DataSourceTransactionManager primaryTxManager(
+            @Qualifier("primaryDataSource") DataSource dataSource) {
+        return new DataSourceTransactionManager(dataSource);
+    }
+}
+```
+
+```java
+@Configuration
+@MapperScan(
+    basePackages = "com.example.demo.mapper.secondary",
+    sqlSessionFactoryRef = "secondarySqlSessionFactory"
+)
+public class SecondaryMyBatisConfig {
+
+    @Bean("secondarySqlSessionFactory")
+    public SqlSessionFactory secondarySqlSessionFactory(
+            @Qualifier("secondaryDataSource") DataSource dataSource) throws Exception {
+        SqlSessionFactoryBean factory = new SqlSessionFactoryBean();
+        factory.setDataSource(dataSource);
+
+        PathMatchingResourcePatternResolver resolver =
+            new PathMatchingResourcePatternResolver();
+        factory.setMapperLocations(
+            resolver.getResources("classpath:mapper/secondary/*.xml"));
+
+        return factory.getObject();
+    }
+
+    @Bean("secondaryTxManager")
+    public DataSourceTransactionManager secondaryTxManager(
+            @Qualifier("secondaryDataSource") DataSource dataSource) {
+        return new DataSourceTransactionManager(dataSource);
+    }
+}
+```
+
+## 常见问题
+
+<AccordionGroup>
+  <Accordion title="ThreadLocal 上下文未清理导致数据源混乱">
+    在 AOP 切面中，必须在 `finally` 块中调用 `DataSourceContextHolder.clear()`，否则在线程池复用的场景下，上一个请求的数据源设置会影响下一个请求。
+  </Accordion>
+  <Accordion title="@Primary 注解缺失导致 Bean 冲突">
+    当有多个同类型 Bean（如多个 `DataSource`）时，必须在主 Bean 上标注 `@Primary`，否则 Spring 无法决策注入哪一个，会抛出 `NoUniqueBeanDefinitionException`。
+  </Accordion>
+  <Accordion title="跨数据源事务一致性">
+    Spring 的单个 `@Transactional` 只能保证单一数据源内的事务一致性。跨数据源的强一致性需要引入 Seata 等分布式事务框架，或采用最终一致性方案。
+  </Accordion>
+  <Accordion title="读写分离时的主从延迟">
+    主从复制存在毫秒级延迟。对于写后立即读的场景（如更新完成后重定向到详情页），应强制走主库读取，避免读到旧数据。可在方法上不使用 @UseSecondary 注解，或显式切换到主库。
+  </Accordion>
+</AccordionGroup>

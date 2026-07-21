@@ -1,72 +1,179 @@
 {
   "$schema": "https://mintlify.com/docs.json",
-  "theme": "mint",
-  "name": "Mintlify Starter Kit",
+  "name": "Java Notes",
+  "theme": "maple",
   "colors": {
-    "primary": "#16A34A",
-    "light": "#07C983",
-    "dark": "#15803D"
-  },
-  "favicon": "/favicon.svg",
-  "navigation": {
-    "pages": [
-      {
-        "group": "Getting Started",
-        "pages": [
-          "index",
-          "quickstart"
-        ]
-      }
-    ],
-    "global": {
-      "anchors": [
-        {
-          "anchor": "Documentation",
-          "href": "https://mintlify.com/docs",
-          "icon": "book-open-cover"
-        },
-        {
-          "anchor": "Blog",
-          "href": "https://mintlify.com/blog",
-          "icon": "newspaper"
-        }
-      ]
-    }
+    "primary": "#dc7c24",
+    "light": "#21ac9f",
+    "dark": "#e1e3d7"
   },
   "logo": {
-    "light": "/logo/light.svg",
-    "dark": "/logo/dark.svg"
+    "light": "https://media.brand.dev/c8145c07-2ba7-41e3-8f6f-26f0b2a50e1d.png",
+    "dark": "https://media.brand.dev/c8145c07-2ba7-41e3-8f6f-26f0b2a50e1d.png"
   },
+  "favicon": "https://icons.duckduckgo.com/ip3/wdbyte.com.ico",
   "navbar": {
-    "links": [
-      {
-        "label": "Support",
-        "href": "mailto:hi@mintlify.com"
-      }
-    ],
     "primary": {
-      "type": "button",
-      "label": "Dashboard",
-      "href": "https://app.mintlify.com"
+      "type": "github",
+      "href": "https://github.com/niumoo/JavaNotes"
     }
   },
-  "contextual": {
-    "options": [
-      "copy",
-      "view",
-      "chatgpt",
-      "claude",
-      "perplexity",
-      "mcp",
-      "cursor",
-      "vscode"
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Java 基础",
+        "groups": [
+          {
+            "group": "入门",
+            "pages": [
+              "introduction",
+              "java-basics/jdk-jre-jvm",
+              "java-basics/data-types",
+              "java-basics/flow-control",
+              "java-basics/oop"
+            ]
+          },
+          {
+            "group": "核心 API",
+            "pages": [
+              "java-basics/string",
+              "java-basics/array",
+              "java-basics/collections",
+              "java-basics/io",
+              "java-basics/exception"
+            ]
+          },
+          {
+            "group": "Java 新特性",
+            "pages": [
+              "java-features/java8",
+              "java-features/java9-to-11",
+              "java-features/java12-to-17",
+              "java-features/java18-to-22"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "进阶专题",
+        "groups": [
+          {
+            "group": "并发编程",
+            "pages": [
+              "concurrency/threads",
+              "concurrency/locks-sync",
+              "concurrency/concurrent-collections",
+              "concurrency/thread-pool"
+            ]
+          },
+          {
+            "group": "JVM",
+            "pages": [
+              "jvm/memory-model",
+              "jvm/gc",
+              "jvm/class-loading",
+              "jvm/performance-tuning"
+            ]
+          },
+          {
+            "group": "性能分析",
+            "pages": [
+              "performance/overview",
+              "performance/jmh",
+              "performance/jfr-jmc",
+              "performance/arthas"
+            ]
+          },
+          {
+            "group": "JDK 源码",
+            "pages": [
+              "jdk-source/arraylist-linkedlist",
+              "jdk-source/hashmap",
+              "jdk-source/concurrenthashmap",
+              "jdk-source/copyonwritearraylist"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Spring Boot",
+        "groups": [
+          {
+            "group": "快速上手",
+            "pages": [
+              "springboot/quickstart",
+              "springboot/config",
+              "springboot/auto-config"
+            ]
+          },
+          {
+            "group": "Web 开发",
+            "pages": [
+              "springboot/web-static-template",
+              "springboot/web-filter-interceptor",
+              "springboot/web-exception",
+              "springboot/https"
+            ]
+          },
+          {
+            "group": "数据访问",
+            "pages": [
+              "springboot/jdbc-druid",
+              "springboot/jpa",
+              "springboot/mybatis",
+              "springboot/multiple-datasource"
+            ]
+          },
+          {
+            "group": "高级特性",
+            "pages": [
+              "springboot/starter",
+              "springboot/admin-monitor",
+              "springboot/multi-module",
+              "springboot/spring-ai-mcp"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "工具与生态",
+        "groups": [
+          {
+            "group": "常用工具库",
+            "pages": [
+              "tools/jackson",
+              "tools/guava",
+              "tools/httpclient5",
+              "tools/protobuf",
+              "tools/jcommander"
+            ]
+          },
+          {
+            "group": "测试",
+            "pages": [
+              "tools/junit5",
+              "tools/assert"
+            ]
+          },
+          {
+            "group": "消息与 IO",
+            "pages": [
+              "tools/io-models",
+              "tools/kafka",
+              "tools/activemq"
+            ]
+          },
+          {
+            "group": "其他专题",
+            "pages": [
+              "tools/rate-limiter",
+              "tools/jwt",
+              "tools/sqlite",
+              "tools/linux-tips"
+            ]
+          }
+        ]
+      }
     ]
-  },
-  "footer": {
-    "socials": {
-      "x": "https://x.com/mintlify",
-      "github": "https://github.com/mintlify",
-      "linkedin": "https://linkedin.com/company/mintlify"
-    }
   }
 }

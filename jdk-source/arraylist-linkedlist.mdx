@@ -1,0 +1,385 @@
+---
+title: "ArrayList 与 LinkedList 源码分析与性能对比"
+sidebarTitle: "ArrayList"
+description: "深入剖析 ArrayList 与 LinkedList 的底层数据结构、扩容机制、时间复杂度，以及如何根据场景选择合适的 List 实现。"
+---
+
+`ArrayList` 和 `LinkedList` 是 Java 中使用最广泛的两种 `List` 实现，很多开发者会"习惯性地"使用 `ArrayList`，但并不真正了解两者的差异。深入源码，你会发现它们在内存布局、访问性能、插入删除性能上存在本质区别，选错了在高并发或大数据量场景下可能带来数十倍的性能差距。
+
+## ArrayList 内部实现
+
+### 底层数据结构
+
+`ArrayList` 的核心是一个 **Object 数组**，所有元素连续存储在内存中：
+
+```java
+// java.util.ArrayList 核心字段（JDK 17）
+public class ArrayList<E> extends AbstractList<E> {
+
+    // 默认初始容量
+    private static final int DEFAULT_CAPACITY = 10;
+
+    // 真正存储元素的数组
+    transient Object[] elementData;
+
+    // 当前元素数量（逻辑大小，不是数组长度）
+    private int size;
+
+    // 空参构造器：延迟初始化，第一次 add 时才分配容量 10
+    public ArrayList() {
+        this.elementData = DEFAULTCAPACITY_EMPTY_ELEMENTDATA;
+    }
+
+    // 带初始容量构造器：建议在已知大小时使用，避免扩容
+    public ArrayList(int initialCapacity) {
+        if (initialCapacity > 0) {
+            this.elementData = new Object[initialCapacity];
+        } else if (initialCapacity == 0) {
+            this.elementData = EMPTY_ELEMENTDATA;
+        } else {
+            throw new IllegalArgumentException("Illegal Capacity: " + initialCapacity);
+        }
+    }
+}
+```
+
+### add() 与自动扩容
+
+每次 `add()` 时，ArrayList 会检查是否需要扩容：
+
+```java
+// ArrayList.add() 核心逻辑（简化版）
+public boolean add(E e) {
+    modCount++;  // 修改次数 +1，用于 fail-fast 检测
+    add(e, elementData, size);
+    return true;
+}
+
+private void add(E e, Object[] elementData, int s) {
+    if (s == elementData.length)
+        elementData = grow();  // 容量不足时扩容
+    elementData[s] = e;
+    size = s + 1;
+}
+
+private Object[] grow() {
+    return grow(size + 1);
+}
+
+private Object[] grow(int minCapacity) {
+    int oldCapacity = elementData.length;
+    if (oldCapacity > 0 || elementData != DEFAULTCAPACITY_EMPTY_ELEMENTDATA) {
+        // 新容量 = 旧容量 + 旧容量 >> 1（即旧容量的 1.5 倍）
+        int newCapacity = ArraysSupport.newLength(
+            oldCapacity,
+            minCapacity - oldCapacity,  // 最小增量
+            oldCapacity >> 1            // 期望增量：50%
+        );
+        return elementData = Arrays.copyOf(elementData, newCapacity);
+    } else {
+        // 首次分配：max(DEFAULT_CAPACITY=10, minCapacity)
+        return elementData = new Object[Math.max(DEFAULT_CAPACITY, minCapacity)];
+    }
+}
+```
+
+扩容过程用一张图描述：
+
+```
+初始状态:   [A, B, C, D, E, F, G, H, I, J]  (容量 10, 已满)
+调用 add(K)
+新容量:     10 + (10 >> 1) = 10 + 5 = 15
+扩容后:     [A, B, C, D, E, F, G, H, I, J, K, _, _, _, _]  (容量 15)
+```
+
+<Warning>
+扩容时 `Arrays.copyOf()` 会创建新数组并复制所有元素，时间复杂度为 O(n)。虽然均摊复杂度是 O(1)，但如果你预先知道大小，**强烈建议** 使用 `new ArrayList<>(expectedSize)` 避免多次扩容。
+</Warning>
+
+### get() 与 set()
+
+随机访问是 ArrayList 的核心优势：
+
+```java
+public E get(int index) {
+    Objects.checkIndex(index, size);          // 边界检查
+    return elementData(index);                // 直接数组下标访问，O(1)
+}
+
+@SuppressWarnings("unchecked")
+E elementData(int index) {
+    return (E) elementData[index];
+}
+
+public E set(int index, E element) {
+    Objects.checkIndex(index, size);
+    E oldValue = elementData(index);          // 原值
+    elementData[index] = element;             // 直接替换，O(1)
+    return oldValue;
+}
+```
+
+### remove() 的代价
+
+删除中间元素需要移动后续所有元素，这是 ArrayList 的主要弱点：
+
+```java
+public E remove(int index) {
+    Objects.checkIndex(index, size);
+    final Object[] es = elementData;
+    @SuppressWarnings("unchecked")
+    E oldValue = (E) es[index];
+    fastRemove(es, index);
+    return oldValue;
+}
+
+private void fastRemove(Object[] es, int i) {
+    modCount++;
+    final int newSize;
+    if ((newSize = size - 1) > i)
+        // 将 i 之后的元素全部左移一位，O(n)
+        System.arraycopy(es, i + 1, es, i, newSize - i);
+    es[size = newSize] = null;  // 清除尾部引用，帮助 GC
+}
+```
+
+### ArrayList 时间复杂度汇总
+
+| 操作 | 时间复杂度 | 说明 |
+|------|-----------|------|
+| `get(index)` | **O(1)** | 直接数组下标 |
+| `set(index, e)` | **O(1)** | 直接数组下标 |
+| `add(e)`（末尾） | **均摊 O(1)** | 偶尔触发 O(n) 扩容 |
+| `add(index, e)`（中间） | **O(n)** | 需要移动后续元素 |
+| `remove(index)` | **O(n)** | 需要移动后续元素 |
+| `contains(o)` | **O(n)** | 线性扫描 |
+| `indexOf(o)` | **O(n)** | 线性扫描 |
+
+## LinkedList 内部实现
+
+### 底层数据结构：双向链表
+
+`LinkedList` 内部使用 **双向链表**，每个元素都封装在一个 `Node` 对象中：
+
+```java
+// java.util.LinkedList 核心字段与 Node 定义
+public class LinkedList<E> extends AbstractSequentialList<E> {
+
+    transient int size = 0;
+    transient Node<E> first;   // 链表头节点
+    transient Node<E> last;    // 链表尾节点
+
+    // 双向链表节点
+    private static class Node<E> {
+        E item;         // 实际存储的元素
+        Node<E> next;   // 指向下一个节点
+        Node<E> prev;   // 指向上一个节点
+
+        Node(Node<E> prev, E element, Node<E> next) {
+            this.item = element;
+            this.next = next;
+            this.prev = prev;
+        }
+    }
+}
+```
+
+内存结构示意：
+
+```
+null ← [prev|A|next] ↔ [prev|B|next] ↔ [prev|C|next] → null
+        ↑ first                              ↑ last
+```
+
+每个节点不仅存储元素本身，还要存储两个指针，在 64 位 JVM 上每个 `Node` 对象额外占用约 **24 字节**的内存开销。
+
+### addFirst() / addLast()：O(1) 插入
+
+```java
+// 在链表头部插入：只需修改 first 指针，O(1)
+private void linkFirst(E e) {
+    final Node<E> f = first;
+    final Node<E> newNode = new Node<>(null, e, f);  // prev=null, next=旧头节点
+    first = newNode;
+    if (f == null)
+        last = newNode;   // 空链表时，头尾都指向新节点
+    else
+        f.prev = newNode; // 旧头节点的 prev 指向新节点
+    size++;
+    modCount++;
+}
+
+// 在链表尾部插入：只需修改 last 指针，O(1)
+void linkLast(E e) {
+    final Node<E> l = last;
+    final Node<E> newNode = new Node<>(l, e, null);  // prev=旧尾节点, next=null
+    last = newNode;
+    if (l == null)
+        first = newNode;
+    else
+        l.next = newNode;
+    size++;
+    modCount++;
+}
+```
+
+### get(index)：O(n) 遍历
+
+这是 LinkedList 的最大弱点——随机访问必须从头或尾遍历：
+
+```java
+public E get(int index) {
+    checkElementIndex(index);
+    return node(index).item;
+}
+
+// 二分优化：index < size/2 则从头遍历，否则从尾遍历，但仍然是 O(n)
+Node<E> node(int index) {
+    if (index < (size >> 1)) {
+        // 从头向后遍历
+        Node<E> x = first;
+        for (int i = 0; i < index; i++)
+            x = x.next;
+        return x;
+    } else {
+        // 从尾向前遍历
+        Node<E> x = last;
+        for (int i = size - 1; i > index; i--)
+            x = x.prev;
+        return x;
+    }
+}
+```
+
+### LinkedList 时间复杂度汇总
+
+| 操作 | 时间复杂度 | 说明 |
+|------|-----------|------|
+| `getFirst()` / `getLast()` | **O(1)** | 直接访问 first/last 指针 |
+| `get(index)` | **O(n)** | 必须遍历链表 |
+| `addFirst()` / `addLast()` | **O(1)** | 只修改头/尾指针 |
+| `add(index, e)` | **O(n)** | 先遍历到位置，再插入 |
+| `remove(Node)` | **O(1)** | 有节点引用时直接断链 |
+| `remove(index)` | **O(n)** | 先遍历到位置，再删除 |
+
+## ArrayList vs LinkedList 对比
+
+| 维度 | ArrayList | LinkedList |
+|------|-----------|------------|
+| **底层结构** | 连续内存数组 | 分散内存的双向链表节点 |
+| **随机访问** | ✅ O(1) | ❌ O(n) |
+| **末尾插入** | ✅ 均摊 O(1) | ✅ O(1) |
+| **头部插入** | ❌ O(n)（需右移全部元素） | ✅ O(1) |
+| **中间插入/删除** | ❌ O(n)（需移动后续元素） | ❌ O(n)（需先遍历到位置） |
+| **内存占用** | 低（仅数组，偶尔有闲置槽） | 高（每个 Node 额外 24 字节指针） |
+| **缓存友好性** | ✅ 极好（连续内存，CPU 预取） | ❌ 差（指针跳转，缓存 miss 频繁） |
+| **Deque 操作** | 不支持 | ✅ 支持（实现了 Deque 接口） |
+
+### 实测性能对比（n=10,000）
+
+```java
+import java.util.*;
+
+public class ListBenchmarkDemo {
+    public static void main(String[] args) {
+        int n = 10_000;
+        List<Integer> arrayList = new ArrayList<>(n);
+        List<Integer> linkedList = new LinkedList<>();
+
+        // 填充数据
+        for (int i = 0; i < n; i++) {
+            arrayList.add(i);
+            linkedList.add(i);
+        }
+
+        // 随机访问测试
+        long start = System.nanoTime();
+        for (int i = 0; i < n; i++) arrayList.get(i);
+        System.out.println("ArrayList  随机访问: " + (System.nanoTime() - start) / 1000 + " μs");
+
+        start = System.nanoTime();
+        for (int i = 0; i < n; i++) linkedList.get(i);
+        System.out.println("LinkedList 随机访问: " + (System.nanoTime() - start) / 1000 + " μs");
+        // 典型输出：ArrayList ~30 μs，LinkedList ~60,000 μs（差 2000 倍）
+    }
+}
+```
+
+## 如何选择
+
+<CardGroup cols={2}>
+  <Card title="使用 ArrayList" icon="check">
+    - **绝大多数场景**（默认选择）
+    - 需要随机访问元素（`get(index)`）
+    - 主要在末尾追加元素
+    - 对内存效率有要求
+    - 需要良好的 CPU 缓存局部性（遍历性能好）
+  </Card>
+  <Card title="使用 LinkedList" icon="link">
+    - 需要频繁在**头部**插入/删除
+    - 将 List 当作 **Deque**（双端队列）使用（如 `addFirst`/`pollFirst`）
+    - 已经持有节点引用，需要 O(1) 删除（通过迭代器删除）
+    - 注意：即便是中间插入，LinkedList 也需要先 O(n) 遍历到位置
+  </Card>
+</CardGroup>
+
+<Note>
+在现代硬件上，即使是"中间插入"场景，ArrayList 的实际性能也经常优于 LinkedList，因为 `System.arraycopy()` 利用了 CPU 的内存带宽优化，而 LinkedList 的指针跳转会造成大量 CPU 缓存 miss。**在选择 LinkedList 前，建议先用 JMH 实测你的具体场景。**
+</Note>
+
+## Fail-Fast 迭代器
+
+ArrayList 和 LinkedList 都是 fail-fast 的：在迭代过程中，如果检测到集合被结构性修改（增删元素），会立即抛出 `ConcurrentModificationException`。
+
+```java
+List<String> list = new ArrayList<>(Arrays.asList("a", "b", "c", "d"));
+
+// ❌ 错误：在 for-each 循环中直接删除，触发 CME
+for (String s : list) {
+    if ("b".equals(s)) {
+        list.remove(s);  // ConcurrentModificationException!
+    }
+}
+
+// ✅ 方式一：使用 Iterator.remove()
+Iterator<String> it = list.iterator();
+while (it.hasNext()) {
+    if ("b".equals(it.next())) {
+        it.remove();  // 通过迭代器删除，不触发 CME
+    }
+}
+
+// ✅ 方式二：Java 8+ 使用 removeIf()
+list.removeIf(s -> "b".equals(s));
+
+// ✅ 方式三：多线程场景使用 CopyOnWriteArrayList
+List<String> cowList = new CopyOnWriteArrayList<>(list);
+for (String s : cowList) {
+    if ("b".equals(s)) {
+        cowList.remove(s);  // 安全，迭代快照不受影响
+    }
+}
+```
+
+原理：每次结构性修改都会更新 `modCount` 字段，迭代器在 `next()` 时检查 `modCount` 是否与创建时一致，不一致则抛出 CME。
+
+## Vector（遗留类）
+
+`Vector` 是 JDK 1.0 就存在的线程安全 List，其实现与 ArrayList 几乎相同，但所有方法都用 `synchronized` 修饰：
+
+```java
+// Vector 每个方法都加了 synchronized，粒度太粗
+public synchronized E get(int index) { ... }
+public synchronized boolean add(E e) { ... }
+public synchronized E remove(int index) { ... }
+```
+
+**不推荐使用 Vector**，原因如下：
+
+- 对整个对象加锁，粒度过粗，高并发下性能差
+- 即使是单线程也会有锁开销
+
+推荐替代方案：
+- 读多写少场景 → `CopyOnWriteArrayList`
+- 需要同步但写操作也频繁 → `Collections.synchronizedList(new ArrayList<>())`
+- 无并发需求 → 直接使用 `ArrayList`

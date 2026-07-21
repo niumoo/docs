@@ -1,0 +1,255 @@
+---
+title: "Spring Boot 启用 HTTPS：SSL 证书配置指南"
+sidebarTitle: "HTTPS"
+description: "详解 Spring Boot 配置 HTTPS 的完整流程：自签名证书生成、application.yml 配置、HTTP 重定向到 HTTPS，以及 Let's Encrypt 生产证书使用。"
+---
+
+HTTPS 通过 TLS/SSL 协议对传输数据进行加密，防止中间人攻击和数据窃听，是现代 Web 应用的标配。Spring Boot 内置了对 HTTPS 的支持，只需准备好证书文件并修改几行配置，就能让你的应用运行在 HTTPS 之上。本文将涵盖开发环境的自签名证书、生产环境的 Let's Encrypt 证书，以及企业级的 SSL 终止方案。
+
+## 生成自签名证书（开发环境）
+
+JDK 自带的 `keytool` 工具可以快速生成自签名密钥库，适合本地开发和测试使用：
+
+```bash
+keytool -genkeypair \
+  -alias myapp \
+  -keyalg RSA \
+  -keysize 2048 \
+  -storetype PKCS12 \
+  -keystore keystore.p12 \
+  -validity 3650 \
+  -dname "CN=localhost, OU=Dev, O=Wdbyte, L=Beijing, ST=Beijing, C=CN"
+```
+
+**参数说明：**
+
+| 参数 | 说明 |
+|------|------|
+| `-alias myapp` | 证书别名，在 Spring Boot 配置中引用 |
+| `-keyalg RSA` | 密钥算法，推荐 RSA 或 EC |
+| `-keysize 2048` | 密钥长度，2048 或 4096 位 |
+| `-storetype PKCS12` | 密钥库格式，推荐 PKCS12（JKS 已过时） |
+| `-keystore keystore.p12` | 输出文件名 |
+| `-validity 3650` | 有效期（天），3650 天约等于 10 年 |
+| `-dname` | 证书持有者信息（CN 必须与域名一致） |
+
+执行后会提示你设置密钥库密码，记住它，稍后要填入配置文件。
+
+<Note>
+将生成的 `keystore.p12` 文件放到项目的 `src/main/resources/` 目录下，这样它会被打包进 JAR 文件中。生产环境建议将证书文件放在 JAR 外部并通过绝对路径引用，避免重新打包。
+</Note>
+
+## 配置 Spring Boot 启用 HTTPS
+
+编辑 `application.yml`：
+
+```yaml application.yml
+server:
+  port: 8443                                    # HTTPS 标准端口（生产用 443）
+  ssl:
+    enabled: true
+    key-store: classpath:keystore.p12           # 证书文件路径
+    key-store-password: your_keystore_password  # 密钥库密码
+    key-store-type: PKCS12                      # 密钥库类型
+    key-alias: myapp                            # 证书别名
+
+spring:
+  application:
+    name: springboot-https-demo
+```
+
+启动应用后，访问 `https://localhost:8443`（注意 `https` 和端口 `8443`）。
+
+由于是自签名证书，浏览器会显示安全警告，点击"继续前往"即可。开发环境可以在浏览器中导入自签名证书来消除警告。
+
+## 同时支持 HTTP 重定向到 HTTPS
+
+通常你希望访问 HTTP（80）的请求自动重定向到 HTTPS（443）。以下是 Spring Boot 3.x 的实现方式：
+
+```java
+package com.wdbyte.config;
+
+import org.apache.catalina.Context;
+import org.apache.catalina.connector.Connector;
+import org.apache.tomcat.util.descriptor.web.SecurityCollection;
+import org.apache.tomcat.util.descriptor.web.SecurityConstraint;
+import org.springframework.boot.web.embedded.tomcat.TomcatServletWebServerFactory;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+
+@Configuration
+public class HttpsConfig {
+
+    /**
+     * 创建 HTTP 连接器，将所有 HTTP 请求重定向到 HTTPS
+     */
+    @Bean
+    public TomcatServletWebServerFactory servletContainer() {
+        TomcatServletWebServerFactory tomcat = new TomcatServletWebServerFactory() {
+            @Override
+            protected void postProcessContext(Context context) {
+                // 配置安全约束：强制 HTTPS
+                SecurityConstraint securityConstraint = new SecurityConstraint();
+                securityConstraint.setUserConstraint("CONFIDENTIAL");
+
+                SecurityCollection collection = new SecurityCollection();
+                collection.addPattern("/*");   // 拦截所有路径
+                securityConstraint.addCollection(collection);
+
+                context.addConstraint(securityConstraint);
+            }
+        };
+
+        // 添加 HTTP 连接器（监听 8080 端口）
+        tomcat.addAdditionalTomcatConnectors(createHttpConnector());
+        return tomcat;
+    }
+
+    private Connector createHttpConnector() {
+        Connector connector = new Connector("org.apache.coyote.http11.Http11NioProtocol");
+        connector.setScheme("http");
+        connector.setPort(8080);          // HTTP 监听端口
+        connector.setSecure(false);
+        connector.setRedirectPort(8443);  // 重定向到 HTTPS 端口
+        return connector;
+    }
+}
+```
+
+配置后：
+- 访问 `http://localhost:8080/api/hello` → 自动 301 重定向到 `https://localhost:8443/api/hello`
+
+<Warning>
+使用此方案时，`application.yml` 中的 `server.port` 必须配置为 HTTPS 端口（如 `8443`），HTTP 端口由 `createHttpConnector()` 中单独指定。
+</Warning>
+
+## 使用 Let's Encrypt 证书（生产环境）
+
+Let's Encrypt 提供免费的受信任 SSL 证书，适合生产环境使用。
+
+### 步骤一：申请证书
+
+使用 Certbot 工具（以 Ubuntu 为例）：
+
+```bash
+# 安装 Certbot
+sudo apt install certbot
+
+# 申请证书（standalone 模式，需要暂停 Web 服务）
+sudo certbot certonly --standalone -d yourdomain.com -d www.yourdomain.com
+
+# 证书文件会保存到：
+# /etc/letsencrypt/live/yourdomain.com/fullchain.pem  （证书链）
+# /etc/letsencrypt/live/yourdomain.com/privkey.pem    （私钥）
+```
+
+### 步骤二：转换为 PKCS12 格式
+
+Spring Boot 需要 PKCS12 格式的密钥库：
+
+```bash
+openssl pkcs12 -export \
+  -in /etc/letsencrypt/live/yourdomain.com/fullchain.pem \
+  -inkey /etc/letsencrypt/live/yourdomain.com/privkey.pem \
+  -out /opt/app/keystore.p12 \
+  -name yourdomain \
+  -CAfile /etc/letsencrypt/live/yourdomain.com/chain.pem \
+  -caname root
+```
+
+执行时会提示输入导出密码，记下它。
+
+### 步骤三：配置 Spring Boot
+
+```yaml application.yml
+server:
+  port: 443
+  ssl:
+    key-store: /opt/app/keystore.p12         # 使用外部绝对路径
+    key-store-password: ${SSL_KEYSTORE_PASS} # 从环境变量读取密码
+    key-store-type: PKCS12
+    key-alias: yourdomain
+```
+
+```bash
+# 设置环境变量（不要把密码写进配置文件）
+export SSL_KEYSTORE_PASS=your_password
+java -jar app.jar
+```
+
+### Let's Encrypt 证书自动续期
+
+Let's Encrypt 证书有效期为 90 天，需要定期续期：
+
+```bash
+# 测试续期（不实际续期）
+sudo certbot renew --dry-run
+
+# 添加 cron 定时任务，每天凌晨自动续期
+echo "0 2 * * * certbot renew --quiet && openssl pkcs12 -export ..." | sudo crontab -
+```
+
+## 生产环境最佳实践：SSL 终止于负载均衡器
+
+在生产环境中，通常**不建议**在 Spring Boot 应用内处理 SSL，而是在其前面部署一个反向代理（Nginx、HAProxy）或云负载均衡器来终止 SSL。这样做的好处是：
+
+- Spring Boot 应用只处理 HTTP，配置更简单
+- SSL 证书集中管理，更新时无需重启应用
+- 性能更好（反向代理做 SSL 卸载效率更高）
+- 更易于水平扩展
+
+**Nginx 反向代理配置示例：**
+
+```nginx nginx.conf
+# HTTP → HTTPS 重定向
+server {
+    listen 80;
+    server_name yourdomain.com www.yourdomain.com;
+    return 301 https://$host$request_uri;
+}
+
+# HTTPS 终止 + 反向代理到 Spring Boot
+server {
+    listen 443 ssl http2;
+    server_name yourdomain.com www.yourdomain.com;
+
+    # SSL 证书（Let's Encrypt）
+    ssl_certificate     /etc/letsencrypt/live/yourdomain.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/yourdomain.com/privkey.pem;
+
+    # 推荐的 SSL 安全配置
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_ciphers HIGH:!aNULL:!MD5;
+    ssl_prefer_server_ciphers on;
+    ssl_session_cache shared:SSL:10m;
+
+    # 安全响应头
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    add_header X-Content-Type-Options nosniff;
+    add_header X-Frame-Options SAMEORIGIN;
+
+    location / {
+        # 将请求转发到 Spring Boot（内部使用 HTTP，无需 SSL）
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;  # 告知应用请求来自 HTTPS
+    }
+}
+```
+
+当使用反向代理时，需要告知 Spring Boot 信任 `X-Forwarded-*` 头：
+
+```yaml application.yml
+server:
+  port: 8080   # 只监听 HTTP，SSL 由 Nginx 处理
+  forward-headers-strategy: NATIVE   # 信任反向代理传递的 X-Forwarded 头
+```
+
+<Tip>
+**架构选择建议：**
+- **开发/测试环境** → 使用 Spring Boot 内置 SSL + 自签名证书，简单快捷
+- **小型生产环境（单机）** → 使用 Nginx + Let's Encrypt，免费且自动续期
+- **中大型生产环境** → 使用云厂商的 ALB/CLB 负载均衡器终止 SSL，证书管理最为简便
+</Tip>

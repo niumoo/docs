@@ -1,0 +1,432 @@
+---
+title: "Spring Boot 实现 MCP Server：构建 AI 工具服务"
+sidebarTitle: "Spring AI MCP"
+description: "基于 Spring Boot 4 和 Java 21 手动实现符合 MCP 协议的工具服务端，用 JSON-RPC 2.0 规范对接 LLM，不依赖官方 SDK，代码简洁，适合快速生产集成。"
+---
+
+MCP（Model Context Protocol，模型上下文协议）是由 Anthropic 提出的开放协议，旨在标准化大语言模型（LLM）与外部工具、数据源之间的交互方式。有了 MCP，你的 Spring Boot 服务可以直接作为 AI 助手的"工具箱"，让 LLM 在推理过程中主动调用你的业务接口获取数据或执行操作。本文将不依赖官方 MCP SDK，仅用 Spring Boot + Fastjson 从零手动实现一个完整的 MCP Server，代码量极少，且完全符合协议规范。
+
+## 什么是 MCP
+
+MCP 定义了一套标准化的消息格式和生命周期，让 LLM 客户端能够发现并调用外部工具，而无需关心工具的具体实现细节。
+
+```
+┌────────────────────────────────────────────────────────────┐
+│  LLM 客户端（如 Claude Desktop、自研 AI 助手）               │
+│  - 发现工具（tools/list）                                    │
+│  - 决策调用哪个工具                                          │
+│  - 解析工具返回结果并继续推理                                │
+└──────────────────────┬─────────────────────────────────────┘
+                       │ HTTP POST /mcp（JSON-RPC 2.0）
+┌──────────────────────▼─────────────────────────────────────┐
+│  MCP Server（你的 Spring Boot 应用）                         │
+│  - 注册并描述可用工具（inputSchema）                         │
+│  - 执行工具调用，返回结构化结果                              │
+└──────────────────────┬─────────────────────────────────────┘
+                       │
+┌──────────────────────▼─────────────────────────────────────┐
+│  外部数据 / 工具（数据库、第三方 API、文件系统等）           │
+└────────────────────────────────────────────────────────────┘
+```
+
+## 传输层：Streamable HTTP
+
+本实现采用 MCP 的 **Streamable HTTP** 传输模式——所有交互通过一个 `POST /mcp` 端点处理，无需维护持久连接，天然无状态，便于水平扩展。
+
+每条消息都是严格的 **JSON-RPC 2.0** 格式：
+
+```json
+// 请求
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "tools/call",
+  "params": {
+    "name": "getWeather",
+    "arguments": { "city": "北京" }
+  }
+}
+
+// 响应
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "content": [{ "type": "text", "text": "北京今日雷暴雨，建议居家" }],
+    "isError": false
+  }
+}
+```
+
+## MCP 生命周期
+
+一次完整的 MCP 交互包含以下阶段：
+
+<Steps>
+  <Step title="initialize 握手">
+    客户端发送 `initialize` 方法，服务端返回协议版本、能力声明（capabilities）和服务端信息。
+  </Step>
+  <Step title="notifications/initialized 确认">
+    客户端收到初始化响应后，发送 `notifications/initialized` 通知，服务端返回 `202 Accepted`（无响应体）。
+  </Step>
+  <Step title="tools/list 工具发现">
+    客户端查询服务端提供的所有工具列表，包括工具名称、描述和 JSON Schema 格式的参数定义。
+  </Step>
+  <Step title="tools/call 工具执行">
+    LLM 根据用户问题决策调用某个工具，传入参数，服务端执行并返回结果。
+  </Step>
+</Steps>
+
+## 项目依赖
+
+基于 Spring Boot 4 + Java 21，仅需 Web MVC 和 Fastjson：
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0
+         https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-parent</artifactId>
+        <version>4.0.1</version>
+        <relativePath/>
+    </parent>
+
+    <groupId>com.wdbyte.ai.mcp.manual</groupId>
+    <artifactId>spring-mcp-server-manual</artifactId>
+    <version>0.0.1-SNAPSHOT</version>
+
+    <properties>
+        <java.version>21</java.version>
+    </properties>
+
+    <dependencies>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-webmvc</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.alibaba.fastjson2</groupId>
+            <artifactId>fastjson2</artifactId>
+            <version>2.0.60</version>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+        </plugins>
+    </build>
+</project>
+```
+
+## 核心实现：MCP Controller
+
+下面是完整的 MCP Server 实现，包含协议的所有处理逻辑：
+
+```java
+package com.wdbyte.ai.mcp.manual;
+
+import java.util.List;
+import java.util.Map;
+
+import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONObject;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/mcp")
+public class McpWeatherController {
+
+    private static final Logger log =
+        LoggerFactory.getLogger(McpWeatherController.class);
+
+    // 静态化工具列表：利用 Java 21 文本块定义 JSON Schema，直观易维护
+    private static final List<Tool> AVAILABLE_TOOLS = List.of(
+        new Tool(
+            "getWeather",
+            "获取指定城市的天气预报",
+            JSONObject.parseObject("""
+                {
+                    "type": "object",
+                    "properties": {
+                        "city": {
+                            "type": "string",
+                            "description": "城市名，如：北京、上海"
+                        }
+                    },
+                    "required": ["city"],
+                    "additionalProperties": false
+                }
+                """)
+        )
+    );
+
+    /**
+     * 统一入口：处理所有 MCP 消息
+     * 使用 Java 21 switch 表达式按 method 分发，比 if-else 更简洁
+     */
+    @PostMapping(consumes = "application/json", produces = "application/json")
+    public ResponseEntity<?> handleMcpRequest(@RequestBody JsonRpcRequest request) {
+        Object id = request.id();
+
+        var response = switch (request.method()) {
+            case "initialize"              -> ok(id, new InitializeResult());
+            case "notifications/initialized" -> accepted();
+            case "ping"                    -> ok(id, Map.of());
+            case "tools/list"              -> ok(id, Map.of("tools", AVAILABLE_TOOLS));
+            case "tools/call"              -> handleToolCall(id, request.params());
+            default                        -> ResponseEntity.notFound().build();
+        };
+
+        log.info("\nrequest: {}\nresponse: {}",
+            JSON.toJSONString(request),
+            JSON.toJSONString(response.getBody()));
+        return response;
+    }
+
+    /**
+     * 工具调用处理：从 params 中提取工具名和参数，执行对应逻辑
+     */
+    private ResponseEntity<?> handleToolCall(Object id, JSONObject params) {
+        if (params == null) return badRequest();
+
+        var callParams = params.toJavaObject(ToolCallParams.class);
+
+        return switch (callParams.name()) {
+            case "getWeather" -> {
+                String city = String.valueOf(
+                    callParams.arguments().getOrDefault("city", "未知城市"));
+                // 实际项目中：调用天气 API，此处模拟返回
+                String result = city + "今日雷暴雨，建议居家";
+                yield ok(id, new ToolCallResult(result));
+            }
+            default -> badRequest();
+        };
+    }
+
+    // ─── 辅助方法 ─────────────────────────────────────────────
+
+    private static ResponseEntity<JsonRpcResponse> ok(Object id, Object result) {
+        return ResponseEntity.ok(new JsonRpcResponse(id, result));
+    }
+
+    private static ResponseEntity<Void> accepted() {
+        return ResponseEntity.status(202).build();
+    }
+
+    private static ResponseEntity<Void> badRequest() {
+        return ResponseEntity.badRequest().build();
+    }
+
+    // ─── Java 21 Records：消除样板代码，保证不可变性 ──────────
+
+    /** JSON-RPC 2.0 请求结构 */
+    public record JsonRpcRequest(
+        String jsonrpc,
+        Object id,
+        String method,
+        JSONObject params   // JSONObject 支持后续 toJavaObject 转换
+    ) {}
+
+    /** JSON-RPC 2.0 响应结构 */
+    public record JsonRpcResponse(String jsonrpc, Object id, Object result) {
+        public JsonRpcResponse(Object id, Object result) {
+            this("2.0", id, result);
+        }
+    }
+
+    /** initialize 方法的响应体 */
+    public record InitializeResult(
+        String protocolVersion,
+        Capabilities capabilities,
+        ServerInfo serverInfo
+    ) {
+        public InitializeResult() {
+            this(
+                "2025-06-18",
+                new Capabilities(new Tools(false)),
+                new ServerInfo("mcp-weather-server", "1.0.0")
+            );
+        }
+    }
+
+    public record ServerInfo(String name, String version) {}
+    public record Capabilities(Tools tools) {}
+    public record Tools(boolean listChanged) {}
+
+    /** 工具定义：返回给 LLM 用于理解如何调用 */
+    public record Tool(String name, String description, Object inputSchema) {}
+
+    /** tools/call 的请求参数 */
+    public record ToolCallParams(String name, Map<String, Object> arguments) {}
+
+    /** 工具返回的内容块 */
+    public record Content(String type, String text) {
+        public Content(String text) { this("text", text); }
+    }
+
+    /**
+     * 工具调用结果
+     * isError=true 时，LLM 可以感知错误并尝试自我修正
+     */
+    public record ToolCallResult(List<Content> content, boolean isError) {
+        public ToolCallResult(String text) {
+            this(List.of(new Content(text)), false);
+        }
+    }
+}
+```
+
+## Java 21 特性解析
+
+本实现充分利用了 Java 21 的现代语法，让代码更简洁、更安全：
+
+<AccordionGroup>
+  <Accordion title="Record 记录类">
+    `record` 关键字定义的类是不可变的数据载体，自动生成构造方法、`equals()`、`hashCode()` 和 `toString()`，同时天然支持 JSON 序列化/反序列化。对于 MCP 这样以数据传递为主的场景，`record` 完美替代了以往需要 Lombok 或手写的 POJO。
+
+    ```java
+    // 等价于含所有字段的 final class，自动生成所有样板代码
+    public record Tool(String name, String description, Object inputSchema) {}
+    ```
+  </Accordion>
+  <Accordion title="Switch 表达式">
+    Java 21 的 switch 表达式支持直接返回值，配合 `yield` 可以在 case 块中执行多行逻辑后返回结果，比传统 if-else 链更具可读性，且编译器会检查所有 case 是否被覆盖。
+
+    ```java
+    var response = switch (request.method()) {
+        case "initialize" -> ok(id, new InitializeResult());
+        case "tools/call" -> handleToolCall(id, request.params());
+        default           -> ResponseEntity.notFound().build();
+    };
+    ```
+  </Accordion>
+  <Accordion title="文本块（Text Blocks）">
+    `"""..."""` 语法允许你在代码中直接嵌入多行字符串，不需要转义引号，JSON Schema 定义在代码中原汁原味展示，极大提升可维护性。
+
+    ```java
+    JSONObject.parseObject("""
+        {
+            "type": "object",
+            "properties": {
+                "city": { "type": "string" }
+            }
+        }
+        """)
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## 测试 MCP Server
+
+启动应用后，使用 curl 模拟 MCP 客户端调用：
+
+```bash
+# 第一步：初始化握手
+curl -X POST http://localhost:8080/mcp \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
+
+# 第二步：发送 initialized 通知
+curl -X POST http://localhost:8080/mcp \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":null,"method":"notifications/initialized","params":{}}'
+
+# 第三步：查询工具列表
+curl -X POST http://localhost:8080/mcp \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
+
+# 第四步：调用天气工具
+curl -X POST http://localhost:8080/mcp \
+  -H "Content-Type: application/json" \
+  -d '{
+    "jsonrpc": "2.0",
+    "id": 3,
+    "method": "tools/call",
+    "params": {
+      "name": "getWeather",
+      "arguments": { "city": "北京" }
+    }
+  }'
+```
+
+**预期响应（tools/call）：**
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "北京今日雷暴雨，建议居家"
+      }
+    ],
+    "isError": false
+  }
+}
+```
+
+## 扩展：添加更多工具
+
+在 `AVAILABLE_TOOLS` 列表中注册新工具，并在 `handleToolCall` 的 switch 表达式中增加对应 case：
+
+```java
+// 在 AVAILABLE_TOOLS 中追加
+new Tool(
+    "getStockPrice",
+    "查询指定股票代码的当前价格",
+    JSONObject.parseObject("""
+        {
+            "type": "object",
+            "properties": {
+                "symbol": {
+                    "type": "string",
+                    "description": "股票代码，如：AAPL、600519"
+                }
+            },
+            "required": ["symbol"]
+        }
+        """)
+)
+
+// 在 handleToolCall 中增加处理逻辑
+case "getStockPrice" -> {
+    String symbol = String.valueOf(
+        callParams.arguments().getOrDefault("symbol", "UNKNOWN"));
+    // 调用实际的股价 API
+    String price = queryStockPrice(symbol);
+    yield ok(id, new ToolCallResult(symbol + " 当前价格：" + price));
+}
+```
+
+## 最佳实践
+
+<Steps>
+  <Step title="无状态设计">
+    MCP Server 不应在服务端维护任何会话状态。每次请求都是独立的，这样你的服务可以在多个实例间水平扩展，也不需要 sticky session。
+  </Step>
+  <Step title="善用 isError 字段">
+    当工具执行出错时（如城市不存在、API 超时），将 `isError` 设为 `true` 并在 `text` 中描述错误原因。这样 LLM 可以感知工具失败，并尝试用不同参数重试或向用户说明问题。
+  </Step>
+  <Step title="精心设计 inputSchema">
+    工具的 `inputSchema` 是 LLM 理解如何调用你的工具的唯一依据。参数的 `description` 字段要清晰、具体，说明参数的格式和含义，帮助 LLM 正确填写参数。
+  </Step>
+  <Step title="工具粒度要适中">
+    每个工具应做一件具体的事，避免一个工具做太多事情（LLM 难以理解）或工具过于细碎（调用链过长）。以"LLM 能用一句话描述这个工具的作用"为标准。
+  </Step>
+</Steps>

@@ -1,0 +1,366 @@
+---
+title: "CopyOnWriteArrayList 源码解析：读写分离实现"
+sidebarTitle: "CopyOnWriteArrayList"
+description: "深入解析 CopyOnWriteArrayList 的写时复制原理、快照迭代器设计、内存代价与适用场景，以及与其他线程安全 List 的性能对比。"
+---
+
+在并发编程中，如果你的场景是**读操作远多于写操作**（如事件监听器列表、配置中心的规则列表），那么使用 `Collections.synchronizedList` 的读写都加同一把锁的方案会白白浪费大量读并发能力。**`CopyOnWriteArrayList`** 通过"写时复制"（Copy-On-Write，COW）策略，让所有读操作完全**无锁**，在读多写少的场景下提供了极致的读并发性能。
+
+## 核心设计思想
+
+CopyOnWriteArrayList 的核心理念非常直观：
+
+- **读操作**：直接读取当前 `volatile` 数组，不加任何锁，可以无限并发
+- **写操作**：先**复制**一份完整的新数组，在新数组上修改，修改完成后**原子替换**引用
+
+这样，读操作永远不会看到"一半写入"的中间状态，也不需要等待写操作完成。
+
+## 核心字段与构造器
+
+```java
+public class CopyOnWriteArrayList<E>
+    implements List<E>, RandomAccess, Cloneable, Serializable {
+
+    // 写操作时的互斥锁（同一时刻只允许一个写线程）
+    final transient ReentrantLock lock = new ReentrantLock();
+
+    // 底层数组（volatile 保证对所有线程的可见性）
+    // 注意：只通过 getArray()/setArray() 访问，不直接引用
+    private transient volatile Object[] array;
+
+    final Object[] getArray() { return array; }
+
+    final void setArray(Object[] a) { array = a; }
+
+    // 无参构造：初始化为空数组
+    public CopyOnWriteArrayList() {
+        setArray(new Object[0]);
+    }
+
+    // 从已有集合构造
+    public CopyOnWriteArrayList(Collection<? extends E> c) {
+        Object[] es;
+        if (c.getClass() == CopyOnWriteArrayList.class)
+            es = ((CopyOnWriteArrayList<?>)c).getArray();
+        else {
+            es = c.toArray();
+            if (es.getClass() != Object[].class)
+                es = Arrays.copyOf(es, es.length, Object[].class);
+        }
+        setArray(es);
+    }
+}
+```
+
+## 写操作：复制 → 修改 → 替换
+
+### add() 源码
+
+```java
+public boolean add(E e) {
+    synchronized (lock) {                        // 1. 加锁（互斥写）
+        Object[] es = getArray();
+        int len = es.length;
+        es = Arrays.copyOf(es, len + 1);         // 2. 复制出新数组（长度 +1）
+        es[len] = e;                             // 3. 在新数组末尾写入新元素
+        setArray(es);                            // 4. 原子替换 volatile 引用
+        return true;
+    }                                            // 5. 释放锁
+}
+```
+
+### set() 源码
+
+```java
+public E set(int index, E element) {
+    synchronized (lock) {
+        Object[] es = getArray();
+        E oldValue = get(es, index);
+
+        if (oldValue != element) {
+            es = es.clone();                     // 复制数组
+            es[index] = element;                 // 修改新数组
+            setArray(es);                        // 替换引用
+        }
+        // 即使值相同，也需要 setArray 来触发 volatile 写（保证内存屏障）
+        return oldValue;
+    }
+}
+```
+
+### remove() 源码
+
+```java
+public E remove(int index) {
+    synchronized (lock) {
+        Object[] es = getArray();
+        int len = es.length;
+        E oldValue = get(es, index);
+        int numMoved = len - index - 1;
+
+        Object[] newElements;
+        if (numMoved == 0)
+            // 删除的是最后一个元素，复制前 len-1 个
+            newElements = Arrays.copyOf(es, len - 1);
+        else {
+            newElements = new Object[len - 1];
+            // 删除中间元素：复制 index 之前 + index 之后的元素
+            System.arraycopy(es, 0, newElements, 0, index);
+            System.arraycopy(es, index + 1, newElements, index, numMoved);
+        }
+        setArray(newElements);                   // 原子替换引用
+        return oldValue;
+    }
+}
+```
+
+写操作的完整流程可以用下图描述：
+
+```
+写前状态：
+  array ──→ [A, B, C, D]  （所有读线程正在读这个数组）
+
+写线程执行 add(E)：
+  step 1: 复制 → newArray = [A, B, C, D, E]  （新数组，写线程独占）
+  step 2: 修改 → newArray[4] = E              （只有写线程看得到）
+  step 3: setArray(newArray)                  （volatile 写，对所有线程立即可见）
+
+写后状态：
+  array ──→ [A, B, C, D, E]  （新读线程读到新数组）
+  旧数组  → [A, B, C, D]     （仍在迭代中的旧迭代器持有引用，GC 暂不回收）
+```
+
+## 读操作：完全无锁
+
+```java
+public E get(int index) {
+    return get(getArray(), index); // 无锁！直接读 volatile 数组
+}
+
+private static <E> E get(Object[] a, int index) {
+    return (E) a[index];
+}
+
+public int size() {
+    return getArray().length; // 无锁！
+}
+
+public boolean contains(Object o) {
+    return indexOf(o, getArray(), 0, getArray().length) >= 0; // 无锁！
+}
+```
+
+读操作只依赖 `volatile` 的可见性保证：
+
+1. 写操作通过 `setArray()` 执行 `volatile` 写，建立**happens-before**关系
+2. 读操作通过 `getArray()` 执行 `volatile` 读，能看到最新完成的写操作
+
+因此，多少个读线程同时访问都不会相互阻塞，也不会和写线程阻塞（读读、读写完全并发）。
+
+## 快照迭代器（Snapshot Iterator）
+
+CopyOnWriteArrayList 的迭代器在创建时会**捕获当前数组的引用快照**，迭代过程中始终基于这个快照：
+
+```java
+public Iterator<E> iterator() {
+    return new COWIterator<E>(getArray(), 0); // 捕获当前数组引用
+}
+
+static final class COWIterator<E> implements ListIterator<E> {
+    private final Object[] snapshot; // 创建时的数组快照
+    private int cursor;              // 当前迭代位置
+
+    private COWIterator(Object[] elements, int initialCursor) {
+        cursor = initialCursor;
+        snapshot = elements;         // 保存快照引用，后续修改不影响此引用
+    }
+
+    public boolean hasNext() {
+        return cursor < snapshot.length;
+    }
+
+    public E next() {
+        if (!hasNext())
+            throw new NoSuchElementException();
+        return (E) snapshot[cursor++];
+    }
+
+    // ❌ 不支持 remove/set/add 操作，调用会抛出 UnsupportedOperationException
+    public void remove() {
+        throw new UnsupportedOperationException();
+    }
+}
+```
+
+关键特性：
+
+| 特性 | 说明 |
+|------|------|
+| **不抛 ConcurrentModificationException** | 迭代期间的写操作修改的是新数组，不影响快照 |
+| **弱一致性** | 迭代器创建后发生的写操作，在当次迭代中**不可见** |
+| **不支持写操作** | `Iterator.remove()`、`set()` 等抛出 `UnsupportedOperationException` |
+
+## 实战示例：事件监听器
+
+CopyOnWriteArrayList 最典型的使用场景是**事件监听器注册表**：注册/注销事件（写）远少于事件触发（读）。
+
+```java
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public class EventBus {
+
+    // 使用 CopyOnWriteArrayList 存储监听器
+    private final CopyOnWriteArrayList<EventListener> listeners =
+        new CopyOnWriteArrayList<>();
+
+    /** 注册监听器（写操作，相对少见） */
+    public void addListener(EventListener listener) {
+        listeners.add(listener);
+        System.out.println("已注册监听器: " + listener);
+    }
+
+    /** 移除监听器（写操作） */
+    public void removeListener(EventListener listener) {
+        listeners.remove(listener);
+    }
+
+    /** 发布事件（读操作，高频调用） */
+    public void publish(String event) {
+        // 遍历快照，即使在遍历中有监听器被添加/移除，本次遍历也不受影响
+        // 也不会抛出 ConcurrentModificationException
+        for (EventListener listener : listeners) {
+            try {
+                listener.onEvent(event);
+            } catch (Exception e) {
+                System.err.println("监听器处理异常: " + e.getMessage());
+            }
+        }
+    }
+
+    public interface EventListener {
+        void onEvent(String event);
+    }
+
+    // 演示：多线程并发注册和发布
+    public static void main(String[] args) throws InterruptedException {
+        EventBus bus = new EventBus();
+        ExecutorService executor = Executors.newFixedThreadPool(10);
+
+        // 线程1：不断注册监听器
+        executor.submit(() -> {
+            for (int i = 0; i < 5; i++) {
+                final int id = i;
+                bus.addListener(event -> System.out.println("Listener-" + id + " 收到: " + event));
+                Thread.sleep(100);
+            }
+            return null;
+        });
+
+        // 线程 2-9：不断发布事件（高频读）
+        for (int i = 0; i < 8; i++) {
+            final int threadId = i;
+            executor.submit(() -> {
+                for (int j = 0; j < 20; j++) {
+                    bus.publish("event-" + threadId + "-" + j);
+                    Thread.sleep(50);
+                }
+                return null;
+            });
+        }
+
+        executor.shutdown();
+        // 注意：整个过程不会抛出 ConcurrentModificationException
+    }
+}
+```
+
+## 内存与性能代价
+
+CopyOnWriteArrayList 的弱点是**写操作的内存和 CPU 开销**：
+
+```java
+// 每次写操作都要：
+// 1. 分配新数组：O(n) 内存
+// 2. 复制全部元素：O(n) 时间
+// 3. 旧数组等待 GC 回收
+
+// 如果列表有 10000 个元素，每次 add 都要复制 10000 个引用
+// 高频写场景下，这会造成大量 GC 压力
+```
+
+| 维度 | ArrayList（非线程安全） | synchronizedList | CopyOnWriteArrayList |
+|------|----------------------|-----------------|---------------------|
+| **线程安全** | ❌ | ✅ | ✅ |
+| **读并发** | ❌ | 读写互斥（全锁） | ✅ 完全无锁 |
+| **写并发** | ❌ | 写写互斥（全锁） | 写写互斥（ReentrantLock） |
+| **迭代安全** | ❌（CME） | ❌（需手动加锁） | ✅（快照迭代） |
+| **写操作内存** | O(1) ~ 均摊 | O(1) ~ 均摊 | O(n)（每次复制） |
+| **读性能** | 极高 | 低（加锁）| 极高（无锁） |
+| **写性能** | 高 | 中（加锁） | 低（复制数组） |
+| **适用场景** | 单线程 | 读写均衡 | **读多写少** |
+
+<Warning>
+不要在**写操作频繁**的场景（如高频计数、频繁 add/remove）使用 `CopyOnWriteArrayList`，O(n) 的复制开销会导致严重的性能问题和 GC 压力。此时应选择 `Collections.synchronizedList` 或其他并发数据结构。
+</Warning>
+
+## 最佳实践总结
+
+<AccordionGroup>
+  <Accordion title="优先场景：监听器/观察者注册表">
+    GUI 组件的事件监听器、Spring 的 ApplicationListener 列表、各种 Hook 机制——这些场景注册时写入一次，之后反复读取，是 COW 的最理想用法。
+  </Accordion>
+
+  <Accordion title="优先场景：应用配置/白名单缓存">
+    配置中心下发的规则列表、IP 白名单、Feature Flag 列表——定期刷新（低频写），业务逻辑中频繁读取判断（高频读）。
+
+    ```java
+    // 配置缓存示例
+    public class ConfigCache {
+        private volatile CopyOnWriteArrayList<String> whitelist =
+            new CopyOnWriteArrayList<>();
+
+        // 低频：配置刷新时调用
+        public void refresh(List<String> newList) {
+            whitelist = new CopyOnWriteArrayList<>(newList);
+        }
+
+        // 高频：每次请求调用
+        public boolean isAllowed(String ip) {
+            return whitelist.contains(ip);
+        }
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="注意事项：弱一致性">
+    迭代器创建后发生的修改，在当次迭代中不可见。如果业务需要在迭代过程中感知最新数据，COW 不适合，应改用 `ConcurrentLinkedDeque` 或加锁方案。
+  </Accordion>
+
+  <Accordion title="大列表谨慎使用">
+    列表元素数量较大时（超过数千），每次写操作的数组复制开销不可忽视。如果列表很大且偶有写操作，考虑使用读写锁（`ReadWriteLock`）包装 ArrayList，可以在读性能和写性能间取得更好的平衡。
+
+    ```java
+    // 替代方案：ReadWriteLock 包装 ArrayList（适合大列表低频写）
+    public class ReadWriteList<E> {
+        private final List<E> list = new ArrayList<>();
+        private final ReadWriteLock lock = new ReentrantReadWriteLock();
+
+        public E get(int index) {
+            lock.readLock().lock();
+            try { return list.get(index); }
+            finally { lock.readLock().unlock(); }
+        }
+
+        public void add(E e) {
+            lock.writeLock().lock();
+            try { list.add(e); }
+            finally { lock.writeLock().unlock(); }
+        }
+    }
+    ```
+  </Accordion>
+</AccordionGroup>
+
+`CopyOnWriteArrayList` 是"以空间换时间、以写性能换读并发"的典型实践，深刻理解其写时复制机制，能帮助你在实际项目中做出更准确的并发集合选型决策。

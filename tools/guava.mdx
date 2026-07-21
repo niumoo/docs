@@ -1,0 +1,449 @@
+---
+title: "Google Guava 使用指南：优雅高效的 Java 工具库"
+sidebarTitle: "Guava"
+description: "全面介绍 Google Guava 库：不可变集合、字符串工具、前置条件检查、本地缓存、EventBus 事件总线与限流器，附实用代码示例。"
+---
+
+Google Guava 是 Google 开源的一套 Java 核心工具库，涵盖集合、字符串、缓存、并发、I/O 等众多领域。合理使用 Guava 能让你的代码更简洁、更健壮、更高效。
+
+## 添加依赖
+
+```xml pom.xml
+<dependency>
+    <groupId>com.google.guava</groupId>
+    <artifactId>guava</artifactId>
+    <version>32.1.2-jre</version>
+</dependency>
+```
+
+---
+
+## 不可变集合
+
+不可变集合一旦创建就不能修改，既能防止意外修改，又天然线程安全。
+
+### ImmutableList
+
+```java
+import com.google.common.collect.ImmutableList;
+
+ImmutableList<String> list = ImmutableList.of("java", "python", "go");
+System.out.println(list.get(0)); // java
+
+// 从现有集合构建
+List<String> mutable = Arrays.asList("a", "b", "c");
+ImmutableList<String> immutable = ImmutableList.copyOf(mutable);
+```
+
+### ImmutableMap
+
+```java
+import com.google.common.collect.ImmutableMap;
+
+ImmutableMap<String, Integer> map = ImmutableMap.of(
+    "one", 1,
+    "two", 2,
+    "three", 3
+);
+System.out.println(map.get("two")); // 2
+
+// 超过 5 个 entry 使用 builder
+ImmutableMap<String, Integer> bigMap = ImmutableMap.<String, Integer>builder()
+    .put("a", 1).put("b", 2).put("c", 3).put("d", 4)
+    .put("e", 5).put("f", 6)
+    .build();
+```
+
+### ImmutableSet
+
+```java
+import com.google.common.collect.ImmutableSet;
+
+ImmutableSet<String> set = ImmutableSet.of("apple", "banana", "cherry");
+// 自动去重，保持插入顺序
+```
+
+---
+
+## 扩展集合
+
+### Multimap：一个 key 对应多个 value
+
+```java
+import com.google.common.collect.ArrayListMultimap;
+import com.google.common.collect.Multimap;
+
+Multimap<String, String> multimap = ArrayListMultimap.create();
+multimap.put("fruit", "apple");
+multimap.put("fruit", "banana");
+multimap.put("veggie", "carrot");
+
+System.out.println(multimap.get("fruit")); // [apple, banana]
+System.out.println(multimap.size());       // 3（总 entry 数）
+```
+
+### Multiset：带计数的 Set
+
+```java
+import com.google.common.collect.HashMultiset;
+import com.google.common.collect.Multiset;
+
+Multiset<String> multiset = HashMultiset.create();
+multiset.add("java");
+multiset.add("java");
+multiset.add("python");
+
+System.out.println(multiset.count("java"));   // 2
+System.out.println(multiset.count("python")); // 1
+```
+
+### BiMap：双向 Map
+
+```java
+import com.google.common.collect.BiMap;
+import com.google.common.collect.HashBiMap;
+
+BiMap<String, Integer> biMap = HashBiMap.create();
+biMap.put("one", 1);
+biMap.put("two", 2);
+
+System.out.println(biMap.get("one"));          // 1
+System.out.println(biMap.inverse().get(2));    // two（反向查找）
+```
+
+### Table：双键 Map（行、列、值）
+
+```java
+import com.google.common.collect.HashBasedTable;
+import com.google.common.collect.Table;
+
+Table<String, String, Integer> table = HashBasedTable.create();
+table.put("张三", "语文", 90);
+table.put("张三", "数学", 85);
+table.put("李四", "语文", 78);
+
+System.out.println(table.get("张三", "数学")); // 85
+System.out.println(table.row("张三"));         // {语文=90, 数学=85}
+System.out.println(table.column("语文"));      // {张三=90, 李四=78}
+```
+
+### RangeMap：范围 Map
+
+```java
+import com.google.common.collect.RangeMap;
+import com.google.common.collect.TreeRangeMap;
+import com.google.common.collect.Range;
+
+RangeMap<Integer, String> scoreLevel = TreeRangeMap.create();
+scoreLevel.put(Range.closedOpen(0, 60),   "不及格");
+scoreLevel.put(Range.closedOpen(60, 80),  "及格");
+scoreLevel.put(Range.closedOpen(80, 90),  "良好");
+scoreLevel.put(Range.closed(90, 100),     "优秀");
+
+System.out.println(scoreLevel.get(75));  // 及格
+System.out.println(scoreLevel.get(92));  // 优秀
+```
+
+---
+
+## 字符串工具
+
+### Joiner：拼接字符串
+
+```java
+import com.google.common.base.Joiner;
+
+List<String> list = Arrays.asList("java", "python", "go");
+
+// 基本拼接
+String result = Joiner.on(", ").join(list);
+System.out.println(result); // java, python, go
+
+// 跳过 null 值
+List<String> withNull = Arrays.asList("java", null, "go");
+String result2 = Joiner.on(", ").skipNulls().join(withNull);
+System.out.println(result2); // java, go
+
+// 替换 null 值
+String result3 = Joiner.on(", ").useForNull("N/A").join(withNull);
+System.out.println(result3); // java, N/A, go
+
+// 拼接 Map
+Map<String, Integer> map = ImmutableMap.of("a", 1, "b", 2);
+String mapStr = Joiner.on("; ").withKeyValueSeparator("=").join(map);
+System.out.println(mapStr); // a=1; b=2
+```
+
+### Splitter：分割字符串
+
+```java
+import com.google.common.base.Splitter;
+
+String csv = "  java, python,  go,  ";
+
+// 基本分割（注意会保留空格）
+Iterable<String> parts = Splitter.on(",").split(csv);
+
+// 去除空格 + 忽略空字符串（推荐）
+List<String> clean = Splitter.on(",")
+    .trimResults()
+    .omitEmptyStrings()
+    .splitToList(csv);
+System.out.println(clean); // [java, python, go]
+
+// 按固定长度分割
+List<String> fixed = Splitter.fixedLength(3).splitToList("abcdefghi");
+System.out.println(fixed); // [abc, def, ghi]
+
+// 分割成 Map
+String kv = "name=aLang, age=27, city=Beijing";
+Map<String, String> map = Splitter.on(", ")
+    .withKeyValueSeparator("=")
+    .split(kv);
+System.out.println(map.get("name")); // aLang
+```
+
+### Strings：字符串工具方法
+
+```java
+import com.google.common.base.Strings;
+
+// 判断 null 或空
+System.out.println(Strings.isNullOrEmpty(null));  // true
+System.out.println(Strings.isNullOrEmpty(""));    // true
+System.out.println(Strings.isNullOrEmpty("hi"));  // false
+
+// null 转空字符串
+String safe = Strings.nullToEmpty(null); // ""
+
+// 填充字符串
+System.out.println(Strings.padStart("7", 3, '0'));  // 007（左填充）
+System.out.println(Strings.padEnd("hello", 8, '!')); // hello!!!（右填充）
+
+// 重复字符串
+System.out.println(Strings.repeat("ab", 3)); // ababab
+
+// 公共前缀
+System.out.println(Strings.commonPrefix("foobar", "fooqwe")); // foo
+```
+
+---
+
+## 前置条件检查（Preconditions）
+
+```java
+import com.google.common.base.Preconditions;
+
+public User createUser(String name, int age) {
+    // 非 null 检查，失败抛 NullPointerException
+    Preconditions.checkNotNull(name, "name 不能为 null");
+
+    // 参数合法性检查，失败抛 IllegalArgumentException
+    Preconditions.checkArgument(age >= 0 && age <= 150,
+        "年龄不合法：%s", age);
+
+    // 状态检查，失败抛 IllegalStateException
+    Preconditions.checkState(isInitialized, "服务尚未初始化");
+
+    // 索引范围检查
+    Preconditions.checkElementIndex(index, list.size(),
+        "索引越界");
+
+    return new User(name, age);
+}
+```
+
+---
+
+## 本地缓存（Guava Cache）
+
+Guava Cache 是一个功能强大的本地缓存，支持自动加载、过期策略、大小限制等。
+
+```java
+import com.google.common.cache.CacheBuilder;
+import com.google.common.cache.CacheLoader;
+import com.google.common.cache.LoadingCache;
+
+// 创建 Loading Cache（自动加载）
+LoadingCache<String, User> userCache = CacheBuilder.newBuilder()
+    .maximumSize(1000)                          // 最大容量
+    .expireAfterWrite(10, TimeUnit.MINUTES)     // 写入后 10 分钟过期
+    .expireAfterAccess(5, TimeUnit.MINUTES)     // 访问后 5 分钟过期
+    .recordStats()                              // 开启统计
+    .build(new CacheLoader<String, User>() {
+        @Override
+        public User load(String userId) {
+            // 缓存未命中时自动从数据库加载
+            return userService.findById(userId);
+        }
+    });
+
+// 使用缓存
+try {
+    User user = userCache.get("user123"); // 自动加载
+    User user2 = userCache.getIfPresent("user456"); // 不存在返回 null
+} catch (ExecutionException e) {
+    e.printStackTrace();
+}
+
+// 手动放入
+userCache.put("user789", new User("aLang", 27));
+
+// 手动失效
+userCache.invalidate("user123");
+userCache.invalidateAll();
+
+// 查看统计
+CacheStats stats = userCache.stats();
+System.out.println("命中率: " + stats.hitRate());
+System.out.println("未命中次数: " + stats.missCount());
+```
+
+---
+
+## EventBus：事件总线
+
+EventBus 实现了发布-订阅模式，使组件之间解耦通信。
+
+```java
+import com.google.common.eventbus.EventBus;
+import com.google.common.eventbus.Subscribe;
+import com.google.common.eventbus.AsyncEventBus;
+
+// 定义事件
+public class OrderCreatedEvent {
+    private final String orderId;
+    public OrderCreatedEvent(String orderId) { this.orderId = orderId; }
+    public String getOrderId() { return orderId; }
+}
+
+// 订阅者
+public class EmailNotifier {
+    @Subscribe
+    public void onOrderCreated(OrderCreatedEvent event) {
+        System.out.println("发送邮件通知，订单号：" + event.getOrderId());
+    }
+}
+
+public class InventoryService {
+    @Subscribe
+    public void onOrderCreated(OrderCreatedEvent event) {
+        System.out.println("扣减库存，订单号：" + event.getOrderId());
+    }
+}
+
+// 同步 EventBus 使用
+EventBus eventBus = new EventBus("order-bus");
+eventBus.register(new EmailNotifier());
+eventBus.register(new InventoryService());
+
+// 发布事件（同步，在当前线程依次调用订阅者）
+eventBus.post(new OrderCreatedEvent("ORD-001"));
+
+// 异步 EventBus（使用线程池，不阻塞发布者）
+AsyncEventBus asyncBus = new AsyncEventBus("async-bus",
+    Executors.newFixedThreadPool(4));
+asyncBus.register(new EmailNotifier());
+asyncBus.post(new OrderCreatedEvent("ORD-002"));
+```
+
+---
+
+## 限流器（RateLimiter）
+
+Guava 的 `RateLimiter` 基于令牌桶算法，使用简单直观：
+
+```java
+import com.google.common.util.concurrent.RateLimiter;
+
+// 每秒最多允许 10 个请求
+RateLimiter limiter = RateLimiter.create(10.0);
+
+// 阻塞式获取令牌（会等待直到拿到令牌）
+for (int i = 0; i < 20; i++) {
+    double waitTime = limiter.acquire(); // 返回等待秒数
+    System.out.printf("第 %d 次请求，等待了 %.3f 秒%n", i + 1, waitTime);
+    // 处理请求...
+}
+
+// 非阻塞式尝试获取
+boolean acquired = limiter.tryAcquire();
+if (acquired) {
+    // 处理请求
+} else {
+    // 限流，直接拒绝
+    System.out.println("请求被限流");
+}
+
+// 带超时的尝试获取
+boolean ok = limiter.tryAcquire(100, TimeUnit.MILLISECONDS);
+```
+
+---
+
+## 数学工具（Math）
+
+```java
+import com.google.common.math.IntMath;
+import com.google.common.math.LongMath;
+import com.google.common.math.DoubleMath;
+
+// IntMath：整数运算（溢出时抛异常，不静默截断）
+System.out.println(IntMath.checkedAdd(Integer.MAX_VALUE, 1));  // 抛 ArithmeticException
+System.out.println(IntMath.pow(2, 10));   // 1024
+System.out.println(IntMath.gcd(12, 8));   // 4（最大公约数）
+System.out.println(IntMath.factorial(5)); // 120
+
+// 整数除法，指定取整方式
+System.out.println(IntMath.divide(7, 2, RoundingMode.FLOOR));   // 3
+System.out.println(IntMath.divide(7, 2, RoundingMode.CEILING)); // 4
+System.out.println(IntMath.divide(7, 2, RoundingMode.HALF_UP)); // 4
+
+// LongMath / DoubleMath 用法类似
+System.out.println(LongMath.isPrime(17));       // true
+System.out.println(DoubleMath.isMathematicalInteger(2.0)); // true
+```
+
+---
+
+## Optional（Guava vs Java 8）
+
+<Note>
+Guava 早于 Java 8 提供了 `Optional`，如果你的项目 Java 版本 >= 8，建议优先使用 `java.util.Optional`。
+</Note>
+
+```java
+import com.google.common.base.Optional;
+
+// Guava Optional
+Optional<String> present = Optional.of("hello");
+Optional<String> absent = Optional.absent();
+
+System.out.println(present.isPresent()); // true
+System.out.println(present.get());       // hello
+System.out.println(absent.or("default")); // default
+
+// Java 8 Optional（推荐）
+java.util.Optional<String> opt = java.util.Optional.ofNullable(null);
+String value = opt.orElse("default");
+String computed = opt.orElseGet(() -> computeDefault());
+```
+
+---
+
+## 小结
+
+<CardGroup cols={2}>
+  <Card title="不可变集合" icon="lock">
+    `ImmutableList`、`ImmutableMap`、`ImmutableSet` 保证线程安全，防止意外修改
+  </Card>
+  <Card title="扩展集合" icon="table">
+    `Multimap`、`Multiset`、`BiMap`、`Table`、`RangeMap` 满足复杂数据结构需求
+  </Card>
+  <Card title="字符串工具" icon="font">
+    `Joiner`、`Splitter`、`Strings` 让字符串处理更优雅
+  </Card>
+  <Card title="缓存 & 限流" icon="gauge">
+    `LoadingCache` 本地缓存，`RateLimiter` 令牌桶限流，开箱即用
+  </Card>
+</CardGroup>

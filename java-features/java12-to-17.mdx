@@ -1,0 +1,568 @@
+---
+title: "Java 12 到 17 新特性：Switch 表达式与 Record"
+sidebarTitle: "Java 12–17"
+description: "详解 Java 12-17 的重要语言特性：Switch 表达式、文本块、Record 记录类、instanceof 模式匹配、Sealed 密封类等正式版特性。"
+---
+
+Java 12 到 Java 17 是语言特性创新最为密集的阶段。在这六个版本里，许多特性以"预览"形式出现，经过开发者反馈迭代后在后续版本正式落地。其中最值得关注的是：简化了多分支逻辑的 **Switch 表达式**、消除大量样板代码的 **Record 记录类**、让代码更表达意图的 **instanceof 模式匹配**、表示多行字符串的**文本块**，以及描述类层次边界的 **Sealed 密封类**。Java 17 是这一阶段的 **LTS 长期支持版本**，上述所有特性均已在此版本正式稳定。
+
+---
+
+## Java 12：Switch 表达式预览
+
+Java 12 将 Switch 表达式作为**预览特性**引入（需要 `--enable-preview` 编译运行）。新语法使用 `->` 箭头代替原有的 `case ... :` + `break`，彻底消除了 fall-through 问题。
+
+```java
+// 旧式 switch 语句：容易忘记 break，导致 fall-through bug
+int day = 3;
+String dayName;
+switch (day) {
+    case 1:
+        dayName = "星期一";
+        break;
+    case 2:
+        dayName = "星期二";
+        break;
+    case 3:
+        dayName = "星期三";
+        break;
+    default:
+        dayName = "其他";
+}
+
+// Java 12 预览：Switch 表达式（-> 语法）
+// 1. 使用 -> 箭头，自动 break，无 fall-through
+// 2. 整个 switch 是"表达式"，可以直接赋值
+String dayNameNew = switch (day) {
+    case 1 -> "星期一";
+    case 2 -> "星期二";
+    case 3 -> "星期三";
+    case 4 -> "星期四";
+    case 5 -> "星期五";
+    case 6 -> "星期六";
+    case 7 -> "星期日";
+    default -> "未知";
+};
+System.out.println(dayNameNew); // 星期三
+
+// 多个标签合并（Java 14 正式版中同样支持）
+int numLetters = switch (dayNameNew) {
+    case "星期一", "星期二", "星期三", "星期四", "星期五" -> 3;
+    case "星期六", "星期日" -> 3;
+    default -> -1;
+};
+```
+
+### String.indent 与 String.transform
+
+Java 12 还为 `String` 新增了 `indent(n)` 和 `transform()` 方法。
+
+```java
+// indent(n)：为每一行添加 n 个空格的缩进（n 为负数则减少缩进）
+String text = "Java\nKotlin\nScala";
+String indented = text.indent(4);
+System.out.println(indented);
+// "    Java\n    Kotlin\n    Scala\n"
+
+// transform(Function)：对字符串应用一个转换函数
+String result = "  hello world  "
+        .transform(String::strip)          // 去除两端空白
+        .transform(String::toUpperCase)    // 转大写
+        .transform(s -> s + "!");          // 追加感叹号
+System.out.println(result); // HELLO WORLD!
+
+// 链式调用多次转换
+int length = "wdbyte.com"
+        .transform(String::strip)
+        .transform(String::length);        // transform 支持改变类型
+System.out.println(length); // 10
+```
+
+---
+
+## Java 13：文本块预览
+
+Java 13 以预览特性引入了**文本块（Text Blocks）**，使用三重引号 `"""` 定义多行字符串，无需手动拼接换行符和转义引号。
+
+```java
+// 旧写法：拼接 JSON 字符串
+String jsonOld = "{\n" +
+                 "    \"name\": \"wdbyte\",\n" +
+                 "    \"language\": \"Java\",\n" +
+                 "    \"version\": 13\n" +
+                 "}";
+
+// Java 13 预览：文本块写法（需要 --enable-preview）
+String jsonNew = """
+        {
+            "name": "wdbyte",
+            "language": "Java",
+            "version": 13
+        }
+        """;
+System.out.println(jsonNew);
+
+// HTML 文本块
+String html = """
+        <html>
+            <body>
+                <h1>Hello, Java 13!</h1>
+            </body>
+        </html>
+        """;
+
+// SQL 文本块
+String sql = """
+        SELECT u.name, u.age
+        FROM users u
+        WHERE u.age > 18
+        ORDER BY u.name
+        """;
+```
+
+<Info>
+文本块中的**缩进**由结尾的 `"""` 位置决定。编译器会自动去除公共的前导空白（上例中是 8 个空格）。如果你希望结果字符串末尾**没有换行符**，可以将结尾 `"""` 紧跟在最后一行内容后面。
+</Info>
+
+---
+
+## Java 14：多项特性正式化
+
+### Switch 表达式正式版
+
+经过 Java 12 和 Java 13 两个版本的预览，Switch 表达式在 **Java 14 正式发布**，无需再添加 `--enable-preview`。正式版还引入了 `yield` 关键字，用于在需要执行多条语句的 case 块中返回值。
+
+```java
+// -> 箭头语法（单行，直接返回）
+int day = 3;
+String result1 = switch (day) {
+    case 1, 7 -> "周末";
+    case 2, 3, 4, 5, 6 -> "工作日";
+    default -> "未知";
+};
+System.out.println(result1); // 工作日
+
+// yield：在语句块中返回值（当 case 需要多条语句时使用）
+String result2 = switch (day) {
+    case 1, 7 -> "周末";
+    default -> {
+        String prefix = day < 5 ? "工作日早期" : "工作日后期";
+        System.out.println("正在处理 day=" + day);
+        yield prefix + "（第 " + day + " 天）";
+    }
+};
+System.out.println(result2); // 正在处理 day=3 \n 工作日早期（第 3 天）
+
+// 在方法中使用 Switch 表达式
+public static String describe(Object obj) {
+    return switch (obj) {
+        case Integer i when i > 0 -> "正整数: " + i;
+        case Integer i            -> "非正整数: " + i;
+        case String s             -> "字符串: " + s;
+        case null                 -> "空值";
+        default                   -> "其他: " + obj;
+    };
+}
+```
+
+---
+
+### Records 预览
+
+`record` 是 Java 14 引入的新类型声明方式（预览），用于快速定义**纯数据载体类**。编译器会自动为你生成构造函数、`equals()`、`hashCode()`、`toString()` 以及各字段的 getter 方法。
+
+```java
+// 旧写法：一个简单的数据类需要大量样板代码
+public class PersonOld {
+    private final String name;
+    private final int age;
+
+    public PersonOld(String name, int age) {
+        this.name = name;
+        this.age = age;
+    }
+    public String getName() { return name; }
+    public int getAge() { return age; }
+
+    @Override
+    public boolean equals(Object o) { /* ... */ }
+    @Override
+    public int hashCode() { /* ... */ }
+    @Override
+    public String toString() { return "Person[name=" + name + ", age=" + age + "]"; }
+}
+
+// Java 14 record：一行搞定！
+record Person(String name, int age) {}
+
+// 使用
+Person alice = new Person("Alice", 30);
+System.out.println(alice.name());     // Alice（自动生成的 accessor 方法）
+System.out.println(alice.age());      // 30
+System.out.println(alice);            // Person[name=Alice, age=30]（自动生成 toString）
+
+Person alice2 = new Person("Alice", 30);
+System.out.println(alice.equals(alice2)); // true（自动生成 equals）
+System.out.println(alice.hashCode() == alice2.hashCode()); // true
+```
+
+---
+
+### instanceof 模式匹配预览
+
+Java 14 引入了 `instanceof` 的模式匹配（预览），你不再需要在 `instanceof` 判断后手动强转。
+
+```java
+// 旧写法：需要手动强转
+Object obj = "Hello, Java 14!";
+if (obj instanceof String) {
+    String s = (String) obj; // 必须手动强转
+    System.out.println(s.length());
+}
+
+// Java 14 预览：模式匹配，判断和绑定一步完成
+if (obj instanceof String s) { // 判断是 String 的同时，将其绑定到变量 s
+    System.out.println(s.length()); // 直接使用 s，无需强转
+    System.out.println(s.toUpperCase());
+}
+
+// 可以在条件中直接使用绑定的变量
+if (obj instanceof String s && s.length() > 5) {
+    System.out.println("长度大于 5 的字符串: " + s);
+}
+
+// 实际应用：替代冗长的类型判断链
+Object value = 42;
+if (value instanceof Integer i) {
+    System.out.println("整数: " + i * 2);
+} else if (value instanceof String s) {
+    System.out.println("字符串: " + s.toUpperCase());
+} else if (value instanceof Double d) {
+    System.out.println("浮点数: " + d);
+}
+```
+
+---
+
+### NullPointerException 精准提示
+
+Java 14 改进了 `NullPointerException` 的错误信息，能够精确告诉你哪个变量为 null（需要 JVM 参数 `-XX:+ShowCodeDetailsInExceptionMessages`，Java 15 起默认开启）。
+
+```java
+// 假设 user 为 null
+// 旧版：NullPointerException（无任何额外信息）
+// Java 14+：Cannot invoke "User.getAddress()" because "user" is null
+
+String street = user.getAddress().getCity().getStreet();
+// 精准提示：Cannot invoke "Address.getCity()" because the return value
+//           of "User.getAddress()" is null
+```
+
+---
+
+## Java 15：文本块与密封类
+
+### 文本块正式版
+
+文本块经过 Java 13 和 Java 14 两个预览版后，在 **Java 15 正式发布**。
+
+```java
+// 文本块正式可用，无需 --enable-preview
+String json = """
+        {
+            "site": "www.wdbyte.com",
+            "language": "Java",
+            "version": 15
+        }
+        """;
+System.out.println(json);
+
+// 新增转义序列
+// \<line-terminator>：续行符，消除换行
+String singleLine = """
+        This is \
+        a single line.""";
+System.out.println(singleLine); // This is a single line.
+
+// \s：显式空格（防止 IDE 自动去除行尾空格）
+String withTrailingSpace = """
+        line1  \s
+        line2  \s
+        """;
+```
+
+---
+
+### Sealed Classes 预览
+
+Java 15 引入了**密封类（Sealed Classes）**的预览版，允许你显式限制哪些类可以继承或实现某个类/接口，精确描述类层次结构。
+
+```java
+// 密封类：只允许指定的子类继承
+public sealed class Shape
+        permits Circle, Rectangle, Triangle {
+    // ...
+}
+
+// 子类必须是 final（不可再继承）、sealed（继续限制）或 non-sealed（开放继承）之一
+public final class Circle extends Shape {
+    private final double radius;
+    public Circle(double radius) { this.radius = radius; }
+    public double radius() { return radius; }
+}
+
+public final class Rectangle extends Shape {
+    private final double width, height;
+    public Rectangle(double width, double height) {
+        this.width = width;
+        this.height = height;
+    }
+}
+
+// non-sealed：解除密封限制，任何类都可以继承
+public non-sealed class Triangle extends Shape {
+    // 外部代码可以继承 Triangle
+}
+```
+
+---
+
+## Java 16：多项特性转正
+
+### Records 正式版
+
+`record` 在 **Java 16 正式发布**。Records 是**不可变的浅层次数据载体**，所有字段自动是 `final`，编译器自动生成规范构造器、访问方法和 `equals`/`hashCode`/`toString`。
+
+```java
+// 基本 record
+record Point(int x, int y) {}
+
+// 添加自定义方法
+record Person(String name, int age) {
+    // 紧凑构造器：添加参数校验
+    Person {
+        if (age < 0) throw new IllegalArgumentException("年龄不能为负: " + age);
+        name = name.trim(); // 可以对参数做规范化
+    }
+
+    // 自定义方法
+    public String greeting() {
+        return "你好，我是 " + name + "，今年 " + age + " 岁。";
+    }
+
+    // 静态工厂方法
+    public static Person of(String name, int age) {
+        return new Person(name, age);
+    }
+}
+
+// record 实现接口
+interface Printable {
+    void print();
+}
+record Product(String name, double price) implements Printable {
+    @Override
+    public void print() {
+        System.out.printf("商品: %s, 价格: %.2f%n", name, price);
+    }
+}
+
+// 泛型 record
+record Pair<A, B>(A first, B second) {}
+
+// 使用示例
+Person p = Person.of("Alice", 25);
+System.out.println(p);             // Person[name=Alice, age=25]
+System.out.println(p.name());      // Alice
+System.out.println(p.greeting());  // 你好，我是 Alice，今年 25 岁。
+
+Pair<String, Integer> pair = new Pair<>("Java", 16);
+System.out.println(pair.first() + " " + pair.second()); // Java 16
+
+Product product = new Product("Java Book", 99.9);
+product.print(); // 商品: Java Book, 价格: 99.90
+```
+
+---
+
+### instanceof 模式匹配正式版
+
+`instanceof` 模式匹配在 **Java 16 正式发布**。
+
+```java
+// 正式版用法
+Object obj = "Hello, Java 16!";
+if (obj instanceof String s) {
+    System.out.println(s.toUpperCase()); // HELLO, JAVA 16!
+}
+
+// 复杂场景：判断并使用
+Object value = List.of(1, 2, 3);
+if (value instanceof List<?> list && list.size() > 2) {
+    System.out.println("列表有 " + list.size() + " 个元素");
+}
+
+// 方法中使用（配合 equals 实现）
+record Point(int x, int y) {
+    @Override
+    public boolean equals(Object other) {
+        return other instanceof Point p
+            && this.x == p.x
+            && this.y == p.y;
+    }
+}
+```
+
+---
+
+### Stream.toList()
+
+Java 16 为 `Stream` 新增了 `toList()` 终止方法，返回一个**不可变 List**，无需再写 `collect(Collectors.toList())`。
+
+```java
+import java.util.List;
+import java.util.stream.Stream;
+
+// Java 16 之前
+List<String> oldWay = Stream.of("a", "b", "c")
+        .collect(java.util.stream.Collectors.toList());
+
+// Java 16+：更简洁，且结果是不可变的
+List<String> newWay = Stream.of("a", "b", "c").toList();
+System.out.println(newWay); // [a, b, c]
+
+// 注意：toList() 返回的是不可变列表
+// newWay.add("d"); // 抛出 UnsupportedOperationException
+
+// 实际例子
+List<Integer> evens = Stream.iterate(1, n -> n + 1)
+        .limit(20)
+        .filter(n -> n % 2 == 0)
+        .toList();
+System.out.println(evens); // [2, 4, 6, 8, 10, 12, 14, 16, 18, 20]
+```
+
+---
+
+## Java 17：LTS 版本，特性全面稳定
+
+Java 17 是 **LTS 长期支持版本**（支持至 2029 年），所有从 Java 12 到 Java 16 的预览特性在此版本全面正式化。
+
+### Sealed Classes 正式版
+
+密封类在 **Java 17 正式发布**。结合 Java 16 的 `instanceof` 模式匹配，以及 Java 21 的 Switch 模式匹配，密封类能让你写出穷举且类型安全的代码。
+
+```java
+// 密封接口
+public sealed interface Expr
+        permits Num, Add, Mul, Neg {}
+
+public record Num(int value) implements Expr {}
+public record Add(Expr left, Expr right) implements Expr {}
+public record Mul(Expr left, Expr right) implements Expr {}
+public record Neg(Expr expr) implements Expr {}
+
+// 对密封类进行穷举处理（编译器能检测是否覆盖了所有子类型）
+public class Evaluator {
+    public static int eval(Expr expr) {
+        // Java 17 中还需要用 instanceof 链
+        if (expr instanceof Num n) {
+            return n.value();
+        } else if (expr instanceof Add a) {
+            return eval(a.left()) + eval(a.right());
+        } else if (expr instanceof Mul m) {
+            return eval(m.left()) * eval(m.right());
+        } else if (expr instanceof Neg neg) {
+            return -eval(neg.expr());
+        }
+        // 不需要 default：编译器知道 sealed 的所有子类型都已覆盖
+        throw new AssertionError("不应到达此处");
+    }
+}
+
+// 使用
+Expr expr = new Add(new Num(3), new Mul(new Num(4), new Num(5)));
+System.out.println(Evaluator.eval(expr)); // 23 = 3 + (4 * 5)
+```
+
+---
+
+### 强封装 JDK 内部 API
+
+从 Java 17 开始，JDK 内部 API（`sun.*`、`com.sun.*` 等）被**强制封装**，默认无法通过反射访问，之前的 `--illegal-access` JVM 参数也被移除。这是 Java 模块化进程的重要一步。
+
+```bash
+# Java 16 及之前：可以添加 --illegal-access=permit 绕过
+java --illegal-access=permit -jar app.jar   # Java 16 有效
+
+# Java 17+：此参数被移除，不再起作用
+# 如果代码依赖了内部 API，需要通过 --add-opens 显式开放
+java --add-opens java.base/java.lang=ALL-UNNAMED -jar app.jar
+```
+
+---
+
+### 综合示例：Switch + Record + Sealed Class
+
+将 Java 12–17 的多项特性组合使用，展示其最佳实践：
+
+```java
+// 密封接口 + Record 描述支付方式
+sealed interface Payment permits CreditCard, PayPal, Cash {}
+
+record CreditCard(String cardNumber, String holder) implements Payment {}
+record PayPal(String email) implements Payment {}
+record Cash(double amount) implements Payment {}
+
+public class PaymentProcessor {
+
+    // Switch 表达式 + 模式匹配（Java 17 时需 instanceof 链，Java 21 起可用 switch）
+    public static String process(Payment payment) {
+        if (payment instanceof CreditCard card) {
+            return String.format("信用卡支付：持卡人 %s，卡号 %s",
+                card.holder(), maskCard(card.cardNumber()));
+        } else if (payment instanceof PayPal pp) {
+            return "PayPal 支付：" + pp.email();
+        } else if (payment instanceof Cash cash) {
+            return String.format("现金支付：%.2f 元", cash.amount());
+        }
+        throw new AssertionError("未知支付方式");
+    }
+
+    private static String maskCard(String number) {
+        return "**** **** **** " + number.substring(number.length() - 4);
+    }
+
+    public static void main(String[] args) {
+        // 文本块构建 JSON（Java 15+）
+        String config = """
+                {
+                    "gateway": "wdbyte-pay",
+                    "version": "2.0"
+                }
+                """;
+        System.out.println("配置: " + config);
+
+        // 使用 var 推断类型（Java 10+）
+        var payments = java.util.List.of(
+            new CreditCard("4111111111111234", "Alice"),
+            new PayPal("alice@wdbyte.com"),
+            new Cash(100.0)
+        );
+
+        // Stream.toList()（Java 16+）
+        var results = payments.stream()
+                .map(PaymentProcessor::process)
+                .toList();
+
+        results.forEach(System.out::println);
+        // 信用卡支付：持卡人 Alice，卡号 **** **** **** 1234
+        // PayPal 支付：alice@wdbyte.com
+        // 现金支付：100.00 元
+    }
+}
+```
+
+<Note>
+上面的综合示例故意使用了从 Java 12 到 Java 17 各个版本中正式化的特性：文本块（Java 15）、`var`（Java 10）、`record`（Java 16）、`sealed`（Java 17）、`instanceof` 模式匹配（Java 16）和 `Stream.toList()`（Java 16）。在实际项目中，只要 JDK 版本 ≥ 17，这些特性均可直接使用，无需任何额外配置。
+</Note>

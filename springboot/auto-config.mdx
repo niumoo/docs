@@ -1,0 +1,362 @@
+---
+title: "Spring Boot 自动配置原理：@EnableAutoConfiguration"
+sidebarTitle: "自动配置"
+description: "深度解析 Spring Boot 自动配置的工作原理，从注解组合到条件装配，再到自定义 Starter，彻底理解 Spring Boot 的魔法。"
+---
+
+你是否曾好奇，为什么只要引入 `spring-boot-starter-web` 依赖，Spring Boot 就能自动启动 Tomcat？为什么添加 `spring-boot-starter-data-jpa` 后，Spring 就自动创建好了 `EntityManagerFactory`？这一切的背后，都是**自动配置（Auto-Configuration）**机制在发挥作用。理解它，不仅能帮助你排查配置问题，还能让你编写属于自己的 Starter。
+
+## @SpringBootApplication 是什么
+
+启动类上的 `@SpringBootApplication` 是一个**组合注解**，它等价于同时声明三个注解：
+
+```java
+// @SpringBootApplication 的源码（简化）
+@Target(ElementType.TYPE)
+@Retention(RetentionPolicy.RUNTIME)
+@SpringBootConfiguration        // 等价于 @Configuration，标记为配置类
+@EnableAutoConfiguration        // 开启自动配置的核心注解
+@ComponentScan(excludeFilters = // 扫描同包及子包下的组件
+    @Filter(type = FilterType.CUSTOM, classes = TypeExcludeFilter.class))
+public @interface SpringBootApplication {
+    // ...
+}
+```
+
+| 注解 | 作用 |
+|------|------|
+| `@SpringBootConfiguration` | 等价于 `@Configuration`，将当前类标记为配置类 |
+| `@EnableAutoConfiguration` | 触发自动配置加载机制（核心） |
+| `@ComponentScan` | 扫描启动类所在包及其子包，注册 Bean |
+
+## 自动配置的加载流程
+
+`@EnableAutoConfiguration` 会通过 `AutoConfigurationImportSelector` 加载候选的自动配置类。加载路径因 Spring Boot 版本而不同：
+
+<Tabs>
+  <Tab title="Spring Boot 3.x（JDK 17+）">
+    ```
+    META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports
+    ```
+    该文件每行列出一个自动配置类的全限定名，例如：
+    ```
+    org.springframework.boot.autoconfigure.web.servlet.WebMvcAutoConfiguration
+    org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration
+    org.springframework.boot.autoconfigure.jackson.JacksonAutoConfiguration
+    ```
+  </Tab>
+  <Tab title="Spring Boot 2.x">
+    ```
+    META-INF/spring.factories
+    ```
+    文件格式为键值对：
+    ```properties
+    org.springframework.boot.autoconfigure.EnableAutoConfiguration=\
+      org.springframework.boot.autoconfigure.web.servlet.WebMvcAutoConfiguration,\
+      org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration,\
+      org.springframework.boot.autoconfigure.jackson.JacksonAutoConfiguration
+    ```
+  </Tab>
+</Tabs>
+
+完整的加载流程如下：
+
+```
+应用启动
+   │
+   ▼
+@SpringBootApplication
+   │
+   ├─► @ComponentScan → 扫描注册业务 Bean
+   │
+   └─► @EnableAutoConfiguration
+           │
+           ▼
+       AutoConfigurationImportSelector
+           │
+           ▼
+       读取 AutoConfiguration.imports（或 spring.factories）
+           │
+           ▼
+       逐一评估每个自动配置类的 @Conditional 条件
+           │
+           ├─ 条件满足 → 实例化配置类，注册 Bean
+           └─ 条件不满足 → 跳过
+```
+
+## 条件注解（@Conditional）
+
+自动配置之所以"智能"，是因为每个自动配置类都附加了条件注解——只有条件满足时，配置才会生效。
+
+### @ConditionalOnClass
+
+当 classpath 中存在指定类时，配置才会生效：
+
+```java
+// DataSourceAutoConfiguration 片段
+@Configuration
+@ConditionalOnClass({ DataSource.class, EmbeddedDatabaseType.class })
+@ConditionalOnMissingBean(type = "io.r2dbc.spi.ConnectionFactory")
+@EnableConfigurationProperties(DataSourceProperties.class)
+public class DataSourceAutoConfiguration {
+    // 当 classpath 中有 DataSource 类（引入了 JDBC 依赖）时才生效
+}
+```
+
+### @ConditionalOnMissingBean
+
+当 Spring 容器中**不存在**指定类型的 Bean 时才注册，这是"用户自定义优先"原则的实现：
+
+```java
+@Configuration
+public class JacksonAutoConfiguration {
+
+    @Bean
+    @ConditionalOnMissingBean(ObjectMapper.class)
+    public ObjectMapper objectMapper() {
+        // 只有当用户没有自定义 ObjectMapper 时，才使用默认配置
+        return new ObjectMapper();
+    }
+}
+```
+
+这意味着：**只要你在项目中自定义了同类型的 Bean，Spring Boot 的默认自动配置就会自动退让**。
+
+### @ConditionalOnProperty
+
+当配置文件中存在指定属性且值满足要求时，配置才生效：
+
+```java
+@Configuration
+@ConditionalOnProperty(
+    prefix = "spring.mail",
+    name = "host",
+    matchIfMissing = false   // 属性不存在时不生效
+)
+public class MailSenderAutoConfiguration {
+    // 只有在 application.yml 中配置了 spring.mail.host 时才生效
+}
+```
+
+### 其他常用条件注解
+
+| 注解 | 条件 |
+|------|------|
+| `@ConditionalOnBean` | 容器中**存在**指定 Bean 时生效 |
+| `@ConditionalOnMissingBean` | 容器中**不存在**指定 Bean 时生效 |
+| `@ConditionalOnClass` | classpath 中**存在**指定类时生效 |
+| `@ConditionalOnMissingClass` | classpath 中**不存在**指定类时生效 |
+| `@ConditionalOnProperty` | 配置属性满足条件时生效 |
+| `@ConditionalOnWebApplication` | 是 Web 应用时生效 |
+| `@ConditionalOnExpression` | SpEL 表达式为 true 时生效 |
+| `@ConditionalOnJava` | 特定 Java 版本时生效 |
+
+## 调试自动配置
+
+当应用行为与预期不符时，你可以开启自动配置报告，查看哪些配置生效了、哪些被跳过了：
+
+```bash
+# 方式一：启动参数
+java -jar app.jar --debug
+
+# 方式二：配置文件
+```
+
+```yaml application.yml
+debug: true
+```
+
+启动后，控制台会输出详细报告，分为三部分：
+
+```
+============================
+CONDITIONS EVALUATION REPORT
+============================
+
+Positive matches:    （生效的配置）
+-----------------
+   DataSourceAutoConfiguration matched:
+      - @ConditionalOnClass found required classes 'javax.sql.DataSource'
+      - @ConditionalOnMissingBean (types: ...) did not find any beans
+
+Negative matches:    （未生效的配置）
+-----------------
+   ActiveMQAutoConfiguration:
+      Did not match:
+         - @ConditionalOnClass did not find required class
+           'javax.jms.ConnectionFactory'
+
+Exclusions:          （被排除的配置）
+-----------
+   None
+
+Unconditional classes:  （无条件生效的配置）
+---------------------
+   ...
+```
+
+### 排除特定自动配置
+
+如果你不需要某个自动配置，可以显式排除它：
+
+```java
+// 方式一：注解排除
+@SpringBootApplication(exclude = {
+    DataSourceAutoConfiguration.class,
+    SecurityAutoConfiguration.class
+})
+public class MyApp {
+    public static void main(String[] args) {
+        SpringApplication.run(MyApp.class, args);
+    }
+}
+```
+
+```yaml application.yml
+# 方式二：配置文件排除
+spring:
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration
+```
+
+## 编写自己的自动配置（自定义 Starter）
+
+自定义 Starter 的核心就是编写一个自动配置类，然后注册到 Spring Boot 的加载机制中。下面以一个简单的"问候服务 Starter"为例：
+
+<Steps>
+
+### 创建自动配置模块
+
+```
+greeting-spring-boot-starter/
+├── src/main/java/com/wdbyte/greeting/
+│   ├── GreetingProperties.java      # 配置属性绑定
+│   ├── GreetingService.java         # 核心服务
+│   └── GreetingAutoConfiguration.java  # 自动配置类
+└── src/main/resources/META-INF/spring/
+    └── org.springframework.boot.autoconfigure.AutoConfiguration.imports
+```
+
+### 定义属性类
+
+```java
+package com.wdbyte.greeting;
+
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+@ConfigurationProperties(prefix = "greeting")
+public class GreetingProperties {
+
+    /** 问候语前缀，默认 "Hello" */
+    private String prefix = "Hello";
+
+    /** 问候语后缀，默认 "!" */
+    private String suffix = "!";
+
+    public String getPrefix() { return prefix; }
+    public void setPrefix(String prefix) { this.prefix = prefix; }
+    public String getSuffix() { return suffix; }
+    public void setSuffix(String suffix) { this.suffix = suffix; }
+}
+```
+
+### 定义服务类
+
+```java
+package com.wdbyte.greeting;
+
+public class GreetingService {
+
+    private final GreetingProperties properties;
+
+    public GreetingService(GreetingProperties properties) {
+        this.properties = properties;
+    }
+
+    public String greet(String name) {
+        return properties.getPrefix() + ", " + name + properties.getSuffix();
+    }
+}
+```
+
+### 编写自动配置类
+
+```java
+package com.wdbyte.greeting;
+
+import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.annotation.Bean;
+
+@AutoConfiguration
+@ConditionalOnProperty(
+    prefix = "greeting",
+    name = "enabled",
+    havingValue = "true",
+    matchIfMissing = true   // 没有配置此属性时也默认启用
+)
+@EnableConfigurationProperties(GreetingProperties.class)
+public class GreetingAutoConfiguration {
+
+    @Bean
+    @ConditionalOnMissingBean   // 用户没有自定义时才使用此默认 Bean
+    public GreetingService greetingService(GreetingProperties properties) {
+        return new GreetingService(properties);
+    }
+}
+```
+
+### 注册到 Spring Boot
+
+**Spring Boot 3.x**：创建文件 `src/main/resources/META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports`：
+
+```
+com.wdbyte.greeting.GreetingAutoConfiguration
+```
+
+**Spring Boot 2.x**：创建文件 `src/main/resources/META-INF/spring.factories`：
+
+```properties
+org.springframework.boot.autoconfigure.EnableAutoConfiguration=\
+  com.wdbyte.greeting.GreetingAutoConfiguration
+```
+
+### 在其他项目中使用
+
+```xml pom.xml
+<dependency>
+    <groupId>com.wdbyte</groupId>
+    <artifactId>greeting-spring-boot-starter</artifactId>
+    <version>1.0.0</version>
+</dependency>
+```
+
+```yaml application.yml
+greeting:
+  enabled: true
+  prefix: "你好"
+  suffix: "，欢迎！"
+```
+
+```java
+@RestController
+public class HelloController {
+
+    @Autowired
+    private GreetingService greetingService;
+
+    @GetMapping("/hello")
+    public String hello(@RequestParam String name) {
+        return greetingService.greet(name);  // 输出：你好, wdbyte，欢迎！
+    }
+}
+```
+
+</Steps>
+
+<Note>
+命名约定：官方建议 Starter 的命名格式为 `{name}-spring-boot-starter`（第三方）或 `spring-boot-starter-{name}`（官方）。模块拆分时，通常将自动配置逻辑放在单独的 `autoconfigure` 模块，Starter 模块只做依赖聚合。
+</Note>

@@ -1,0 +1,678 @@
+---
+title: "Java 9 到 11 新特性：模块系统与 API 增强"
+sidebarTitle: "Java 9–11"
+description: "深入讲解 Java 9 模块化系统、集合工厂方法、Java 10 var 类型推断及 Java 11 字符串增强、HttpClient 正式版等重要新特性。"
+---
+
+Java 9 到 Java 11 这三个版本标志着 Java 从"大版本跨越"进入"快速迭代"阶段——从 Java 9 起，Oracle 改为每六个月发布一个新版本，Java 11 是这一时期的**长期支持版（LTS）**。这三个版本在语言层面带来了模块化系统（Project Jigsaw）、局部变量类型推断（`var`）、全面增强的字符串 API 以及正式版的 HTTP 客户端，是从 Java 8 升级时必须了解的重要变化。
+
+---
+
+## Java 9 新特性
+
+### 模块系统（Project Jigsaw）
+
+Java 9 最重磅的特性是**模块系统（JPMS, Java Platform Module System）**。在此之前，所有代码都在一个巨大的 classpath 中运行，依赖关系不透明。模块系统通过 `module-info.java` 文件显式声明模块的名称、对外暴露的包以及所依赖的其他模块，让大型应用的结构变得清晰可控。
+
+```java
+// 文件路径: src/main/java/module-info.java
+module net.wdbyte.myapp {
+    // 对外暴露的包（其他模块可以使用）
+    exports com.wdbyte.api;
+    exports com.wdbyte.model;
+
+    // 声明依赖的模块
+    requires java.base;          // 默认隐式依赖，可省略
+    requires java.net.http;      // 需要 HTTP 客户端模块
+    requires com.fasterxml.jackson.databind;
+
+    // 仅允许反射访问（供框架使用）
+    opens com.wdbyte.model to com.fasterxml.jackson.databind;
+}
+```
+
+<Info>
+**模块系统的核心关键字**：
+- `module`：声明模块名称
+- `exports`：对外公开的包，其他模块才能使用其中的 `public` 类型
+- `requires`：声明依赖的模块
+- `opens`：允许指定模块通过反射访问（但不可以在编译时访问）
+- `uses` / `provides`：用于服务发现机制（SPI）
+</Info>
+
+以下是源码中真实的 `module-info.java` 示例：
+
+```java
+// /core-java-9/src/main/java/module-info.java
+module net.codingme.feature.jdk9 {
+    exports com.wdbyte.java9;
+    // 如需使用 JDK 9 孵化版 HTTP 客户端，需要引入：
+    // requires jdk.incubator.httpclient;
+}
+```
+
+---
+
+### 集合工厂方法
+
+Java 9 为 `List`、`Set`、`Map` 新增了 `of()` 静态工厂方法，让你一行代码创建**不可变集合**，告别繁琐的 `add` + `unmodifiableList` 写法。
+
+<CodeGroup>
+
+```java Java 9 之前（繁琐写法）
+import java.util.*;
+
+// 创建不可变 List
+List<String> list = new ArrayList<>();
+list.add("未读代码");
+list.add("wdbyte.com");
+list = Collections.unmodifiableList(list);
+// list.add("test"); // 运行时抛出 UnsupportedOperationException
+
+// 创建不可变 Map
+Map<String, Integer> map = new HashMap<>();
+map.put("Java", 9);
+map.put("Kotlin", 1);
+map = Collections.unmodifiableMap(map);
+```
+
+```java Java 9 工厂方法（简洁写法）
+import java.util.*;
+
+// 一行创建不可变 List
+List<String> list = List.of("未读代码", "wdbyte.com", "Java 9");
+System.out.println(list); // [未读代码, wdbyte.com, Java 9]
+
+// 一行创建不可变 Set（重复元素会抛出 IllegalArgumentException）
+Set<String> set = Set.of("a", "b", "c", "d");
+System.out.println(set);
+
+// Map.of：key-value 交替传入
+Map<String, Integer> map1 = Map.of("Java", 9, "Kotlin", 1, "Scala", 3);
+System.out.println(map1); // {Java=9, Kotlin=1, Scala=3}
+
+// Map.ofEntries：更多键值对时更清晰
+Map<String, Integer> map2 = Map.ofEntries(
+    Map.entry("Java", 9),
+    Map.entry("Kotlin", 1),
+    Map.entry("Go", 1)
+);
+System.out.println(map2);
+
+// ⚠️ 以下操作会抛出 UnsupportedOperationException
+// list.add("new item");
+// map1.put("Python", 3);
+```
+
+</CodeGroup>
+
+<Warning>
+`List.of()`、`Set.of()`、`Map.of()` 创建的集合是**完全不可变的**，尝试调用 `add`、`remove`、`put` 等修改操作会立即抛出 `UnsupportedOperationException`。另外，`Set.of()` 和 `Map.of()` **不允许重复的键/元素**，否则在创建时就会抛出 `IllegalArgumentException`。
+</Warning>
+
+---
+
+### 接口私有方法
+
+Java 8 允许接口拥有 `default` 和 `static` 方法。Java 9 更进一步，允许在接口中定义 **`private` 方法**，用于抽取多个 `default` 方法中的公共逻辑，避免代码重复。
+
+```java
+interface People {
+    // 抽象方法（实现类必须实现）
+    void sleep();
+
+    // default 方法
+    default void eat() {
+        // 调用私有方法复用逻辑
+        drink();
+    }
+
+    default void doExercise() {
+        // 同样调用私有方法
+        drink();
+    }
+
+    // private 方法：只能在接口内部调用，外部无法访问
+    private void drink() {
+        System.out.println("补充水分");
+    }
+}
+
+class ChinaPeople implements People {
+    @Override
+    public void sleep() {
+        System.out.println("躺着睡");
+    }
+}
+
+// 使用
+ChinaPeople person = new ChinaPeople();
+person.sleep();      // 躺着睡
+person.eat();        // 补充水分
+person.doExercise(); // 补充水分
+```
+
+---
+
+### Stream 增强
+
+Java 9 为 `Stream` 新增了 `takeWhile`、`dropWhile`、`ofNullable` 以及新重载的 `iterate` 方法。
+
+<Tabs>
+  <Tab title="takeWhile">
+    `takeWhile(predicate)`：**从头开始**获取满足条件的元素，遇到**第一个不满足**条件的元素就立即停止（类似 break）。
+
+    ```java
+    import java.util.List;
+    import java.util.stream.Collectors;
+
+    List<Integer> list = List.of(1, 2, 3, 4, 5);
+    // 从头取，遇到不满足 x < 3 的元素就停止
+    List<Integer> result = list.stream()
+            .takeWhile(x -> x < 3)
+            .collect(Collectors.toList());
+    System.out.println(result); // [1, 2]
+
+    // 注意：遇到 3（不满足 x < 3）就停止，后面的 0 也不会取到
+    List<Integer> list2 = List.of(1, 2, 3, 4, 3, 0);
+    List<Integer> result2 = list2.stream()
+            .takeWhile(x -> x < 3)
+            .collect(Collectors.toList());
+    System.out.println(result2); // [1, 2]
+    ```
+  </Tab>
+  <Tab title="dropWhile">
+    `dropWhile(predicate)`：**从头开始**丢弃满足条件的元素，遇到**第一个不满足**条件的元素就停止丢弃，保留它及之后所有元素。
+
+    ```java
+    import java.util.List;
+    import java.util.stream.Collectors;
+
+    List<Integer> list = List.of(1, 2, 3, 4, 5);
+    // 丢弃满足 x < 3 的元素，遇到 3（不满足）就停止丢弃
+    List<Integer> result = list.stream()
+            .dropWhile(x -> x < 3)
+            .collect(Collectors.toList());
+    System.out.println(result); // [3, 4, 5]
+
+    List<Integer> list2 = List.of(1, 2, 3, 4, 3, 0);
+    List<Integer> result2 = list2.stream()
+            .dropWhile(x -> x < 3)
+            .collect(Collectors.toList());
+    System.out.println(result2); // [3, 4, 3, 0]
+    ```
+  </Tab>
+  <Tab title="iterate（新重载）">
+    Java 8 的 `iterate(seed, f)` 会生成无限流，需要配合 `limit()` 截断。Java 9 新增了带谓词的重载版本，类似 for 循环的三段式。
+
+    ```java
+    import java.util.stream.IntStream;
+
+    // Java 8 写法：无限流 + limit 截断
+    IntStream.iterate(0, x -> x + 1)
+             .limit(10)
+             .forEach(x -> System.out.print(x + " "));
+    // 0 1 2 3 4 5 6 7 8 9
+
+    System.out.println();
+
+    // Java 9 写法：带终止条件（类似 for(int i=0; i<10; i++) ）
+    IntStream.iterate(0, x -> x < 10, x -> x + 1)
+             .forEach(x -> System.out.print(x + " "));
+    // 0 1 2 3 4 5 6 7 8 9
+
+    System.out.println();
+
+    // 更实用的例子：生成偶数序列直到 20
+    IntStream.iterate(0, x -> x <= 20, x -> x + 2)
+             .forEach(x -> System.out.print(x + " "));
+    // 0 2 4 6 8 10 12 14 16 18 20
+    ```
+  </Tab>
+  <Tab title="ofNullable">
+    `Stream.ofNullable(value)` 可以安全地将一个**可能为 null 的值**包装成 Stream（为 null 时返回空流），避免空指针异常。
+
+    ```java
+    import java.util.stream.Stream;
+
+    // Java 8：Stream.of(null) 会抛出 NullPointerException
+    // Stream<Integer> s = Stream.of(null); // 编译通过但运行时报错
+
+    // Java 9：ofNullable 安全处理 null
+    Stream<Integer> nullStream = Stream.ofNullable(null);
+    System.out.println(nullStream.count()); // 0（空流，不报错）
+
+    Stream<Integer> valueStream = Stream.ofNullable(42);
+    System.out.println(valueStream.count()); // 1
+
+    // 典型使用场景：安全处理可能为 null 的集合元素
+    String maybeNull = System.getProperty("nonexistent");
+    long count = Stream.ofNullable(maybeNull)
+            .filter(s -> s.length() > 0)
+            .count();
+    System.out.println(count); // 0（不会抛出 NullPointerException）
+    ```
+  </Tab>
+</Tabs>
+
+---
+
+### Optional 增强
+
+Java 9 为 `Optional` 新增了 `or()`、`ifPresentOrElse()` 和 `stream()` 方法。
+
+```java
+import java.util.Optional;
+import java.util.stream.Stream;
+
+Optional<String> empty = Optional.empty();
+Optional<String> opt = Optional.of("wdbyte.com");
+
+// ifPresentOrElse：有值时执行第一个动作，无值时执行第二个动作（Java 9）
+opt.ifPresentOrElse(
+    s -> System.out.println("有值: " + s),
+    () -> System.out.println("没有值")
+); // 有值: wdbyte.com
+
+empty.ifPresentOrElse(
+    s -> System.out.println("有值: " + s),
+    () -> System.out.println("没有值")
+); // 没有值
+
+// or：没有值时返回另一个 Optional（Java 9，类比 orElseGet 但返回 Optional）
+Optional<String> result = empty.or(() -> Optional.of("默认值"));
+System.out.println(result.get()); // 默认值
+
+// stream：将 Optional 转换为 Stream（Java 9）
+Stream<String> stream1 = opt.stream();   // 包含一个元素的 Stream
+Stream<String> stream2 = empty.stream(); // 空 Stream
+
+// 实用场景：flatMap 过滤掉 Optional.empty()
+List<Optional<String>> optionals = List.of(
+    Optional.of("Java"), Optional.empty(), Optional.of("Kotlin")
+);
+List<String> values = optionals.stream()
+        .flatMap(Optional::stream) // 展开有值的 Optional，过滤掉空的
+        .collect(java.util.stream.Collectors.toList());
+System.out.println(values); // [Java, Kotlin]
+```
+
+---
+
+### HTTP Client（孵化版）
+
+Java 9 以孵化模块（`jdk.incubator.httpclient`）形式引入了全新的 HTTP 客户端 API，支持 HTTP/2 和 WebSocket，设计上更现代化。**正式版在 Java 11 中发布**（包路径变为 `java.net.http`）。
+
+```java
+// Java 9 孵化版（包路径为 jdk.incubator.http，需要 --add-modules jdk.incubator.httpclient）
+// import jdk.incubator.http.HttpClient;
+// import jdk.incubator.http.HttpRequest;
+// import jdk.incubator.http.HttpResponse;
+
+// Java 11 正式版（推荐使用，见 Java 11 章节）
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.net.URI;
+
+HttpClient client = HttpClient.newHttpClient();
+HttpRequest request = HttpRequest.newBuilder()
+        .uri(URI.create("https://www.wdbyte.com"))
+        .header("User-Agent", "Java-HttpClient")
+        .GET()
+        .build();
+HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+System.out.println("状态码: " + response.statusCode());
+System.out.println("响应体: " + response.body().substring(0, 100) + "...");
+```
+
+---
+
+## Java 10 新特性
+
+### var 局部变量类型推断
+
+Java 10 引入了 `var` 关键字，允许编译器根据右侧的赋值自动推断局部变量的类型，减少冗余的类型声明，让代码更简洁。
+
+<Warning>
+`var` **不是动态类型**，它仍然是静态类型——编译器在编译时完成类型推断，运行时类型不会改变。`var` 只能用于**局部变量**，不能用于字段、方法参数或返回值。
+</Warning>
+
+```java
+import java.util.*;
+import java.util.stream.Collectors;
+
+// 基本类型推断
+var number = 42;         // 推断为 int
+var text = "Hello";      // 推断为 String
+var pi = 3.14;           // 推断为 double
+var flag = true;         // 推断为 boolean
+
+// 复杂类型推断（省去冗长的泛型声明）
+var list = new ArrayList<String>();       // ArrayList<String>
+list.add("Java");
+list.add("Kotlin");
+
+var map = new HashMap<String, Integer>(); // HashMap<String, Integer>
+map.put("a", 1);
+
+// 在 for 循环中使用
+for (var item : list) {
+    System.out.println(item.toUpperCase()); // 编译器知道 item 是 String
+}
+
+// 在 Stream 操作中使用
+var result = list.stream()
+        .filter(s -> s.startsWith("J"))
+        .collect(Collectors.toList()); // 推断为 List<String>
+System.out.println(result); // [Java]
+
+// ❌ 以下用法是非法的：
+// var field = "xxx";           // 不能用于类字段
+// public var method() { ... }  // 不能用于返回类型
+// public void m(var x) { ... } // 不能用于方法参数
+// var uninitialized;           // 必须在声明时赋值
+```
+
+---
+
+### 不可变集合 copyOf
+
+Java 10 为 `List`、`Set`、`Map` 新增了 `copyOf()` 静态方法，从现有集合创建一个**不可变副本**。
+
+```java
+import java.util.*;
+
+List<String> mutable = new ArrayList<>(Arrays.asList("a", "b", "c"));
+mutable.add("d");
+
+// 创建不可变副本
+List<String> immutable = List.copyOf(mutable);
+System.out.println(immutable); // [a, b, c, d]
+
+// 修改原集合，副本不受影响
+mutable.add("e");
+System.out.println(mutable);   // [a, b, c, d, e]
+System.out.println(immutable); // [a, b, c, d]（不变）
+
+// 尝试修改不可变副本 → 抛出 UnsupportedOperationException
+// immutable.add("x"); // 运行时异常
+
+// Map.copyOf
+Map<String, Integer> originalMap = new HashMap<>();
+originalMap.put("java", 10);
+Map<String, Integer> immutableMap = Map.copyOf(originalMap);
+System.out.println(immutableMap); // {java=10}
+```
+
+---
+
+### Collectors.toUnmodifiableList
+
+Java 10 新增了 `Collectors.toUnmodifiableList()`、`toUnmodifiableSet()`、`toUnmodifiableMap()` 收集器，让 Stream 收集结果直接得到不可变集合。
+
+```java
+import java.util.*;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+List<String> unmodifiable = Stream.of("Java", "Kotlin", "Scala")
+        .filter(s -> s.length() > 4)
+        .collect(Collectors.toUnmodifiableList());
+System.out.println(unmodifiable); // [Kotlin, Scala]
+
+// 尝试修改会抛出 UnsupportedOperationException
+// unmodifiable.add("Go"); // 异常
+
+// 对比 Java 9 的写法：
+List<String> unmodifiable9 = Stream.of("Java", "Kotlin", "Scala")
+        .collect(Collectors.collectingAndThen(
+            Collectors.toList(),
+            Collections::unmodifiableList
+        ));
+```
+
+---
+
+## Java 11 新特性
+
+Java 11 是继 Java 8 之后的**第二个 LTS 版本**，也是第一个通过新发布节奏交付的 LTS。它带来了重要的 String 方法增强、文件 API 改进以及 HTTP 客户端正式版。
+
+### String 新方法
+
+```java
+// isBlank()：判断字符串是否为空或仅含空白字符
+System.out.println("".isBlank());           // true
+System.out.println("   ".isBlank());        // true
+System.out.println("  hello  ".isBlank());  // false
+// 对比 isEmpty()：空字符串 "" 才为 true，纯空白字符串为 false
+System.out.println("   ".isEmpty());        // false
+
+// strip() / stripLeading() / stripTrailing()：去空白（支持 Unicode 空白字符）
+String s = "  Hello, Java 11!  ";
+System.out.println(s.strip());         // "Hello, Java 11!"
+System.out.println(s.stripLeading());  // "Hello, Java 11!  "
+System.out.println(s.stripTrailing()); // "  Hello, Java 11!"
+// 对比 trim()：trim() 只能去除 ASCII 空白字符（≤ '\u0020'），strip() 支持更多 Unicode 空白
+
+// lines()：将字符串按行拆分，返回 Stream<String>
+String multiLine = "Java 9\nJava 10\nJava 11\n";
+multiLine.lines().forEach(System.out::println);
+// Java 9
+// Java 10
+// Java 11
+
+long lineCount = multiLine.lines().count();
+System.out.println("行数: " + lineCount); // 3
+
+// repeat(n)：重复字符串 n 次
+String repeated = "Java! ".repeat(3);
+System.out.println(repeated); // Java! Java! Java!
+
+// 综合示例：处理多行文本
+String input = "  line1  \n  \n  line3  \n";
+List<String> nonBlankLines = input.lines()
+        .map(String::strip)
+        .filter(line -> !line.isBlank())
+        .collect(java.util.stream.Collectors.toList());
+System.out.println(nonBlankLines); // [line1, line3]
+```
+
+---
+
+### Files.readString / writeString
+
+Java 11 为 `java.nio.file.Files` 新增了读写字符串的便捷方法，一行代码搞定文件读写。
+
+```java
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+// 写入字符串到文件
+Path filePath = Path.of("/tmp/test.txt");
+Files.writeString(filePath, "Hello, Java 11!\n欢迎使用新 API。");
+
+// 读取文件内容为字符串
+String content = Files.readString(filePath);
+System.out.println(content);
+// Hello, Java 11!
+// 欢迎使用新 API。
+
+// 指定字符集
+Files.writeString(filePath, "内容", StandardCharsets.UTF_8);
+String utf8Content = Files.readString(filePath, StandardCharsets.UTF_8);
+```
+
+<Tip>
+在 Java 11 之前，读取文件内容通常需要用 `BufferedReader` + 循环，或者借助第三方库。`Files.readString()` 和 `writeString()` 让日常的文件读写变得极其简单。
+</Tip>
+
+---
+
+### HttpClient 正式版
+
+Java 9 中以孵化状态引入的 HTTP 客户端，在 Java 11 中成为**正式标准 API**，包路径改为 `java.net.http`，支持 HTTP/1.1 和 HTTP/2，以及**同步**和**异步**两种调用方式。
+
+<Tabs>
+  <Tab title="同步请求">
+    ```java
+    import java.io.IOException;
+    import java.net.URI;
+    import java.net.http.HttpClient;
+    import java.net.http.HttpRequest;
+    import java.net.http.HttpResponse;
+
+    public class HttpClientSync {
+        public static void main(String[] args) throws IOException, InterruptedException {
+            // 创建 HttpClient（线程安全，建议复用）
+            HttpClient client = HttpClient.newBuilder()
+                    .version(HttpClient.Version.HTTP_2)
+                    .build();
+
+            // 构建请求
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create("https://httpbin.org/get"))
+                    .header("Accept", "application/json")
+                    .GET()
+                    .build();
+
+            // 同步发送，阻塞直到收到响应
+            HttpResponse<String> response = client.send(
+                request,
+                HttpResponse.BodyHandlers.ofString()
+            );
+
+            System.out.println("状态码: " + response.statusCode()); // 200
+            System.out.println("响应头: " + response.headers().map());
+            System.out.println("响应体: " + response.body());
+        }
+    }
+    ```
+  </Tab>
+  <Tab title="异步请求">
+    ```java
+    import java.net.URI;
+    import java.net.http.HttpClient;
+    import java.net.http.HttpRequest;
+    import java.net.http.HttpResponse;
+    import java.util.concurrent.CompletableFuture;
+
+    public class HttpClientAsync {
+        public static void main(String[] args) throws Exception {
+            HttpClient client = HttpClient.newHttpClient();
+
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create("https://httpbin.org/get"))
+                    .GET()
+                    .build();
+
+            // 异步发送，返回 CompletableFuture
+            CompletableFuture<HttpResponse<String>> future = client.sendAsync(
+                request,
+                HttpResponse.BodyHandlers.ofString()
+            );
+
+            // 处理结果（非阻塞）
+            future.thenApply(HttpResponse::body)
+                  .thenAccept(body -> System.out.println("响应: " + body))
+                  .join(); // 等待完成
+        }
+    }
+    ```
+  </Tab>
+  <Tab title="POST 请求">
+    ```java
+    import java.net.URI;
+    import java.net.http.HttpClient;
+    import java.net.http.HttpRequest;
+    import java.net.http.HttpResponse;
+
+    public class HttpClientPost {
+        public static void main(String[] args) throws Exception {
+            HttpClient client = HttpClient.newHttpClient();
+
+            String jsonBody = "{\"name\": \"wdbyte\", \"language\": \"Java\"}";
+
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create("https://httpbin.org/post"))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
+                    .build();
+
+            HttpResponse<String> response = client.send(
+                request,
+                HttpResponse.BodyHandlers.ofString()
+            );
+            System.out.println(response.statusCode()); // 200
+            System.out.println(response.body());
+        }
+    }
+    ```
+  </Tab>
+</Tabs>
+
+---
+
+### Lambda 中使用 var
+
+Java 11 允许在 Lambda 参数中使用 `var`，主要目的是让你可以在 Lambda 参数上**添加注解**（纯粹为类型推断而使用 `var` 意义不大，因为 Lambda 参数本来就可以省略类型）。
+
+```java
+import java.util.List;
+import java.util.stream.Collectors;
+
+List<String> names = List.of("Alice", "Bob", "Charlie");
+
+// 普通 Lambda（无类型声明）
+List<String> upper1 = names.stream()
+        .map(s -> s.toUpperCase())
+        .collect(Collectors.toList());
+
+// 使用 var（允许添加注解，如 @NonNull）
+List<String> upper2 = names.stream()
+        .map((var s) -> s.toUpperCase())
+        .collect(Collectors.toList());
+
+// 实际用途：在 Lambda 参数上添加注解
+// （需要导入相应的注解库）
+// List<String> upper3 = names.stream()
+//         .map((@NonNull var s) -> s.toUpperCase())
+//         .collect(Collectors.toList());
+
+System.out.println(upper1); // [ALICE, BOB, CHARLIE]
+System.out.println(upper2); // [ALICE, BOB, CHARLIE]
+```
+
+---
+
+### 单文件直接运行
+
+Java 11 支持直接用 `java` 命令运行**单个 `.java` 源文件**，无需先用 `javac` 编译，非常适合编写和运行脚本。
+
+```java
+// 保存为 Hello.java
+public class Hello {
+    public static void main(String[] args) {
+        System.out.println("Hello, Java 11!");
+        System.out.println("直接运行，无需编译！");
+    }
+}
+```
+
+```bash
+# Java 11 之前：需要两步
+javac Hello.java
+java Hello
+
+# Java 11：直接运行
+java Hello.java
+# 输出:
+# Hello, Java 11!
+# 直接运行，无需编译！
+```
+
+<Note>
+单文件直接运行模式中，源文件不会生成 `.class` 文件到磁盘，而是在内存中完成编译和执行。这个功能主要面向快速原型开发和脚本场景，生产环境仍建议使用标准的编译-打包-运行流程。
+</Note>

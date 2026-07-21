@@ -1,0 +1,448 @@
+---
+title: "JUnit 5 单元测试完全指南：注解与断言使用"
+sidebarTitle: "JUnit 5"
+description: "系统学习 JUnit 5 核心注解、断言方法、参数化测试、Mockito 集成与 Spring Boot 测试，附实用代码示例，快速掌握 Java 单元测试。"
+---
+
+JUnit 5 是 Java 生态中最主流的单元测试框架，相比 JUnit 4 进行了全面重构，引入了更灵活的扩展模型、更丰富的注解体系和强大的参数化测试能力。本文将带你系统掌握 JUnit 5 的核心用法。
+
+## JUnit 5 架构
+
+JUnit 5 由三个子项目组成：
+
+- **JUnit Platform**：在 JVM 上启动测试框架的基础设施
+- **JUnit Jupiter**：新的编程模型和扩展 API（即 JUnit 5）
+- **JUnit Vintage**：兼容 JUnit 3/4 旧测试的适配器
+
+## 添加依赖
+
+```xml pom.xml
+<dependency>
+    <groupId>org.junit.jupiter</groupId>
+    <artifactId>junit-jupiter</artifactId>
+    <version>5.10.0</version>
+    <scope>test</scope>
+</dependency>
+
+<!-- Maven Surefire 插件（确保 Maven 能运行 JUnit 5 测试） -->
+<plugin>
+    <groupId>org.apache.maven.plugins</groupId>
+    <artifactId>maven-surefire-plugin</artifactId>
+    <version>3.1.2</version>
+</plugin>
+```
+
+---
+
+## 核心注解
+
+### 生命周期注解
+
+```java
+import org.junit.jupiter.api.*;
+
+@DisplayName("用户服务测试")
+class UserServiceTest {
+
+    @BeforeAll
+    static void initAll() {
+        // 所有测试方法执行前调用一次（必须是 static）
+        System.out.println("初始化测试环境");
+    }
+
+    @BeforeEach
+    void init() {
+        // 每个测试方法执行前调用
+        System.out.println("准备测试数据");
+    }
+
+    @AfterEach
+    void tearDown() {
+        // 每个测试方法执行后调用
+        System.out.println("清理测试数据");
+    }
+
+    @AfterAll
+    static void tearDownAll() {
+        // 所有测试方法执行后调用一次（必须是 static）
+        System.out.println("销毁测试环境");
+    }
+
+    @Test
+    @DisplayName("测试用户创建")
+    void testCreateUser() {
+        // 测试逻辑
+    }
+
+    @Test
+    @Disabled("暂时跳过，待修复")
+    void testDisabledMethod() {
+        // 此方法会被跳过
+    }
+}
+```
+
+### @Tag 标签与过滤
+
+```java
+@Tag("slow")    // 慢速测试
+@Tag("database") // 依赖数据库的测试
+@Test
+void testDatabaseQuery() {
+    // 可以通过 Maven Surefire 配置只运行特定 Tag 的测试
+}
+```
+
+### @Nested 嵌套测试
+
+```java
+@DisplayName("购物车服务测试")
+class CartServiceTest {
+
+    @Nested
+    @DisplayName("当购物车为空时")
+    class WhenCartIsEmpty {
+        @Test
+        void shouldReturnZeroTotal() {
+            // ...
+        }
+
+        @Test
+        void shouldThrowWhenCheckout() {
+            // ...
+        }
+    }
+
+    @Nested
+    @DisplayName("当购物车有商品时")
+    class WhenCartHasItems {
+        @Test
+        void shouldCalculateTotalCorrectly() {
+            // ...
+        }
+    }
+}
+```
+
+### @RepeatedTest 重复测试
+
+```java
+@RepeatedTest(value = 5, name = "第 {currentRepetition} / {totalRepetitions} 次")
+void testRepeatedly(RepetitionInfo info) {
+    System.out.println("当前第 " + info.getCurrentRepetition() + " 次");
+    // 适用于随机性测试、并发测试等场景
+}
+```
+
+---
+
+## 断言（Assertions）
+
+JUnit 5 的断言方法全部在 `org.junit.jupiter.api.Assertions` 类中：
+
+```java
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+
+@Test
+void testAssertions() {
+    String name = "dog";
+
+    // 相等 / 不相等
+    Assertions.assertEquals("dog", name);
+    Assertions.assertNotEquals("cat", name, "name 不应该等于 cat");
+
+    // 真 / 假
+    Assertions.assertTrue("dog".equals(name));
+    Assertions.assertFalse("cat".equals(name));
+
+    // null 检查
+    Assertions.assertNotNull(name);
+    Assertions.assertNull(null);
+
+    // 数组相等
+    Assertions.assertArrayEquals(
+        new int[]{1, 2, 3},
+        new int[]{1, 2, 3}
+    );
+
+    // 类型检查
+    Assertions.assertInstanceOf(String.class, name);
+}
+```
+
+### 异常断言
+
+```java
+@Test
+void testException() {
+    // 断言抛出特定异常
+    NumberFormatException ex = Assertions.assertThrows(
+        NumberFormatException.class,
+        () -> Integer.parseInt("not-a-number")
+    );
+    Assertions.assertEquals("For input string: \"not-a-number\"", ex.getMessage());
+
+    // 断言不抛出异常
+    Assertions.assertDoesNotThrow(() -> Integer.parseInt("42"));
+}
+```
+
+### assertAll：分组断言（全部执行）
+
+与普通断言不同，`assertAll` 中所有断言都会执行，即使某个失败了也不会中断：
+
+```java
+@Test
+void testGroupAssertions() {
+    Person person = new Person("aLang", 27, Arrays.asList("java", "go"));
+
+    Assertions.assertAll("person 属性验证",
+        () -> Assertions.assertEquals("aLang", person.getName()),
+        () -> Assertions.assertEquals(27, person.getAge()),
+        () -> Assertions.assertNotNull(person.getSkillList()),
+        () -> Assertions.assertEquals(2, person.getSkillList().size())
+    );
+}
+```
+
+### 超时断言
+
+```java
+@Test
+void testTimeout() {
+    // 断言在指定时间内完成（超时则失败）
+    Assertions.assertTimeout(Duration.ofMillis(100), () -> {
+        Thread.sleep(50); // 50ms < 100ms，通过
+    });
+}
+```
+
+---
+
+## 参数化测试（@ParameterizedTest）
+
+### @ValueSource：单值数组
+
+```java
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+@ParameterizedTest(name = "测试入参：{0}")
+@ValueSource(strings = {"dog", "cat", "fish"})
+void testIsAnimal(String name) {
+    Assertions.assertNotNull(name);
+    System.out.println("测试：" + name);
+}
+
+@ParameterizedTest
+@ValueSource(ints = {1, 2, 3, 4, 5})
+void testPositiveNumbers(int number) {
+    Assertions.assertTrue(number > 0);
+}
+```
+
+### @CsvSource：多列参数
+
+```java
+import org.junit.jupiter.params.provider.CsvSource;
+
+@ParameterizedTest(name = "{0} + {1} = {2}")
+@CsvSource({
+    "1, 2, 3",
+    "5, 3, 8",
+    "10, -5, 5"
+})
+void testAdd(int a, int b, int expected) {
+    Assertions.assertEquals(expected, a + b);
+}
+```
+
+### @MethodSource：方法提供参数
+
+```java
+import org.junit.jupiter.params.provider.MethodSource;
+import java.util.stream.Stream;
+
+@ParameterizedTest
+@MethodSource("provideStrings")
+void testWithMethodSource(String input, boolean expectedResult) {
+    Assertions.assertEquals(expectedResult, input.startsWith("a"));
+}
+
+// 参数来源方法（必须是 static）
+static Stream<Arguments> provideStrings() {
+    return Stream.of(
+        Arguments.of("apple",  true),
+        Arguments.of("banana", false),
+        Arguments.of("avocado", true)
+    );
+}
+```
+
+### @EnumSource：枚举参数
+
+```java
+import org.junit.jupiter.params.provider.EnumSource;
+
+enum Day { MON, TUE, WED, THU, FRI, SAT, SUN }
+
+@ParameterizedTest
+@EnumSource(value = Day.class, names = {"SAT", "SUN"})
+void testWeekend(Day day) {
+    Assertions.assertTrue(day == Day.SAT || day == Day.SUN);
+}
+```
+
+---
+
+## Mockito 集成
+
+Mockito 是 Java 最流行的 Mock 框架，与 JUnit 5 配合使用需要添加以下依赖：
+
+```xml pom.xml
+<dependency>
+    <groupId>org.mockito</groupId>
+    <artifactId>mockito-junit-jupiter</artifactId>
+    <version>5.4.0</version>
+    <scope>test</scope>
+</dependency>
+```
+
+```java
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)  // 启用 Mockito 扩展
+class OrderServiceTest {
+
+    @Mock
+    private OrderRepository orderRepository; // 自动创建 Mock 对象
+
+    @Mock
+    private EmailService emailService;
+
+    @InjectMocks
+    private OrderService orderService; // 自动注入上面的 Mock 对象
+
+    @Test
+    void testCreateOrder() {
+        // 定义 Mock 行为
+        Order mockOrder = new Order("ORD-001", 100.0);
+        when(orderRepository.save(any(Order.class))).thenReturn(mockOrder);
+        doNothing().when(emailService).sendConfirmation(anyString());
+
+        // 执行被测方法
+        Order result = orderService.createOrder("ORD-001", 100.0);
+
+        // 断言结果
+        Assertions.assertNotNull(result);
+        Assertions.assertEquals("ORD-001", result.getOrderId());
+
+        // 验证方法调用
+        verify(orderRepository, times(1)).save(any(Order.class));
+        verify(emailService, times(1)).sendConfirmation("ORD-001");
+    }
+
+    @Test
+    void testGetOrder_NotFound() {
+        when(orderRepository.findById("UNKNOWN"))
+            .thenReturn(Optional.empty());
+
+        Assertions.assertThrows(OrderNotFoundException.class,
+            () -> orderService.getOrder("UNKNOWN"));
+    }
+}
+```
+
+---
+
+## Spring Boot 测试
+
+```xml pom.xml
+<dependency>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-test</artifactId>
+    <scope>test</scope>
+    <!-- 已包含 JUnit 5 + Mockito + AssertJ 等 -->
+</dependency>
+```
+
+```java
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
+import org.springframework.test.web.servlet.MockMvc;
+
+// 加载完整 Spring 上下文（集成测试）
+@SpringBootTest
+class ApplicationIntegrationTest {
+    @Autowired
+    private UserService userService;
+
+    @Test
+    void contextLoads() {
+        Assertions.assertNotNull(userService);
+    }
+}
+
+// 只加载 Web 层（单元测试 Controller）
+@WebMvcTest(UserController.class)
+class UserControllerTest {
+    @Autowired
+    private MockMvc mockMvc;
+
+    @MockBean
+    private UserService userService;
+
+    @Test
+    void testGetUser() throws Exception {
+        when(userService.findById(1L))
+            .thenReturn(new User("aLang", 27));
+
+        mockMvc.perform(get("/api/users/1"))
+               .andExpect(status().isOk())
+               .andExpect(jsonPath("$.name").value("aLang"))
+               .andExpect(jsonPath("$.age").value(27));
+    }
+}
+
+// 只加载 JPA 层（Repository 测试）
+@DataJpaTest
+class UserRepositoryTest {
+    @Autowired
+    private UserRepository userRepository;
+
+    @Test
+    void testSaveAndFind() {
+        User user = new User("aLang", 27);
+        User saved = userRepository.save(user);
+        Optional<User> found = userRepository.findById(saved.getId());
+        Assertions.assertTrue(found.isPresent());
+        Assertions.assertEquals("aLang", found.get().getName());
+    }
+}
+```
+
+---
+
+## 小结
+
+<CardGroup cols={2}>
+  <Card title="生命周期" icon="rotate">
+    `@BeforeAll`/`@AfterAll` 全局，`@BeforeEach`/`@AfterEach` 每个测试前后
+  </Card>
+  <Card title="参数化测试" icon="list-check">
+    `@ValueSource`、`@CsvSource`、`@MethodSource`、`@EnumSource` 覆盖多场景
+  </Card>
+  <Card title="Mockito" icon="flask">
+    `@Mock` + `@InjectMocks` + `@ExtendWith(MockitoExtension.class)` 隔离依赖
+  </Card>
+  <Card title="Spring 集成" icon="leaf">
+    `@SpringBootTest`、`@WebMvcTest`、`@DataJpaTest` 分层测试
+  </Card>
+</CardGroup>

@@ -1,0 +1,359 @@
+---
+title: "JVM 内存模型：堆、栈、方法区与内存分配"
+sidebarTitle: "内存模型"
+description: "深入讲解 JVM 运行时内存区域划分、对象创建与内存布局、String 常量池，以及 Java 内存模型（JMM）的可见性与有序性保证。"
+---
+
+理解 JVM 的内存结构是掌握 Java 性能调优和排查内存问题的前提。JVM 将运行时内存划分为多个区域，每个区域有各自的用途、生命周期和可能抛出的异常。本章从运行时数据区出发，逐步深入到 Java 内存模型（JMM）的并发语义。
+
+## JVM 运行时数据区
+
+JVM 规范将运行时内存划分为以下几个区域：
+
+```
+┌─────────────────────────────────────────────────────────┐
+│                      JVM 运行时数据区                     │
+│                                                         │
+│  ┌──────────────────────────────────────────────────┐   │
+│  │                    堆（Heap）                      │   │
+│  │  ┌──────────────────────┐  ┌──────────────────┐  │   │
+│  │  │  新生代（Young Gen）   │  │  老年代（Old Gen） │  │   │
+│  │  │  Eden | S0  | S1     │  │                  │  │   │
+│  │  └──────────────────────┘  └──────────────────┘  │   │
+│  └──────────────────────────────────────────────────┘   │
+│                                                         │
+│  ┌──────────────────────────┐                           │
+│  │  方法区（Metaspace，JDK8+）│  类信息、常量池、静态变量   │
+│  └──────────────────────────┘                           │
+│                                                         │
+│  ┌────────────┐  ┌──────────────┐  ┌────────────────┐  │
+│  │ JVM 栈（栈帧）│  │ 本地方法栈    │  │ 程序计数器（PC） │  │
+│  │  每个线程私有 │  │  每个线程私有  │  │   每个线程私有   │  │
+│  └────────────┘  └──────────────┘  └────────────────┘  │
+└─────────────────────────────────────────────────────────┘
+```
+
+### 堆（Heap）
+
+堆是 JVM 中最大的内存区域，**所有线程共享**，用于存放对象实例和数组。GC 主要管理这块区域。
+
+堆分为两个主要区域：
+
+- **新生代（Young Generation）**：
+  - **Eden 区**：新对象首先分配在这里（大对象直接进老年代）
+  - **Survivor 区（S0 / S1）**：经过 Minor GC 存活的对象在这里"中转"，默认大小比例 Eden:S0:S1 = 8:1:1
+- **老年代（Old Generation）**：经过多次 Minor GC 仍存活的对象晋升到这里
+
+```java
+// 堆内存相关 JVM 参数示例
+// -Xms512m         初始堆大小 512MB
+// -Xmx2g           最大堆大小 2GB
+// -Xmn512m         新生代大小 512MB
+// -XX:SurvivorRatio=8  Eden:Survivor = 8:1
+// -XX:NewRatio=2    老年代:新生代 = 2:1
+
+// 运行时查看堆信息
+Runtime rt = Runtime.getRuntime();
+System.out.println("最大堆: " + rt.maxMemory() / 1024 / 1024 + " MB");
+System.out.println("总堆:   " + rt.totalMemory() / 1024 / 1024 + " MB");
+System.out.println("空闲:   " + rt.freeMemory() / 1024 / 1024 + " MB");
+```
+
+### 方法区（Method Area）/ Metaspace
+
+方法区存储已加载的**类信息**、**运行时常量池**、**静态变量**和 JIT 编译后的代码。
+
+- JDK 7 及以前：称为"永久代（PermGen）"，存在于堆中，大小固定，容易 OOM
+- **JDK 8+**：改为 **Metaspace（元空间）**，使用本地内存（Native Memory），默认不限制大小（可配置上限）
+
+```bash
+# Metaspace JVM 参数
+-XX:MetaspaceSize=256m       # 初始 Metaspace 大小（触发 GC 的初始阈值）
+-XX:MaxMetaspaceSize=512m    # Metaspace 最大值（建议设置，防止无限增长）
+```
+
+<Note>
+  由于 Metaspace 使用本地内存，如果不设置 `-XX:MaxMetaspaceSize`，在类加载器频繁创建（如 OSGi、热部署）时，Metaspace 可能无限增长直到系统内存耗尽。
+</Note>
+
+### JVM 栈（Java Virtual Machine Stack）
+
+每个线程私有，生命周期与线程相同。每次方法调用都会创建一个**栈帧（Stack Frame）**，栈帧包含：
+
+- **局部变量表**：存储方法参数和局部变量（基本类型和对象引用）
+- **操作数栈**：JVM 执行字节码指令的工作区
+- **帧数据**：方法返回地址、动态链接（指向运行时常量池中的符号引用）
+
+```java
+public class StackDemo {
+    // 每次调用 factorial 都会创建一个新的栈帧
+    public static long factorial(int n) {
+        if (n <= 1) return 1;       // 递归终止，开始出栈
+        return n * factorial(n - 1); // 新的栈帧入栈
+    }
+
+    public static void main(String[] args) {
+        System.out.println(factorial(10)); // 栈最多同时有 10 个栈帧
+        // 若递归太深（如 factorial(100000)）会抛出 StackOverflowError
+    }
+}
+```
+
+```bash
+-Xss512k   # 每个线程栈大小（默认 512k~1m，视平台而定）
+```
+
+### 程序计数器（PC Register）
+
+每个线程私有，记录当前线程正在执行的字节码指令地址。这是 JVM 中**唯一不会发生 OOM 的区域**。
+
+### 本地方法栈（Native Method Stack）
+
+与 JVM 栈类似，但服务于 `native` 方法（用 C/C++ 实现的方法）。HotSpot 虚拟机将本地方法栈和 JVM 栈合并实现。
+
+## 对象的创建过程
+
+当你写下 `new MyObject()` 时，JVM 在背后执行了以下步骤：
+
+<Steps>
+  <Step title="类加载检查">
+    检查该类是否已被加载、解析和初始化。若没有，先执行类加载流程。
+  </Step>
+  <Step title="分配内存">
+    在堆中为对象分配所需内存。分配方式取决于堆是否整齐：
+    - **指针碰撞（Bump the Pointer）**：堆内存整齐时，将分界指针向前移动对象大小的距离
+    - **空闲列表（Free List）**：堆内存不整齐时，从空闲列表找到足够大的内存块
+
+    并发安全：使用 CAS 或 **TLAB（Thread-Local Allocation Buffer，线程本地分配缓冲）**
+  </Step>
+  <Step title="初始化零值">
+    将分配的内存空间初始化为零值（int→0，boolean→false，引用→null）。
+  </Step>
+  <Step title="设置对象头">
+    设置对象头信息：Mark Word（哈希码、GC年龄、锁状态）和类型指针（指向 Klass 对象）。
+  </Step>
+  <Step title="执行 init 方法">
+    执行 `<init>` 方法（构造函数），按程序意图初始化字段值。至此，对象才真正创建完成。
+  </Step>
+</Steps>
+
+```java
+// 演示 TLAB：每个线程有私有的 Eden 分配缓冲区，减少同步开销
+// 相关参数：
+// -XX:+UseTLAB           启用 TLAB（默认开启）
+// -XX:TLABSize=512k      TLAB 大小
+
+public class ObjectCreationDemo {
+    int x;
+    String name;
+
+    public ObjectCreationDemo(int x, String name) {
+        // <init> 方法：此时 x 已由 JVM 初始化为 0，name 为 null
+        // 构造函数将其设为我们想要的值
+        this.x = x;
+        this.name = name;
+    }
+}
+```
+
+## 对象内存布局
+
+一个 Java 对象在内存中由三部分组成：
+
+```
+┌──────────────────────────────────────────────────────────┐
+│                       对象内存布局                         │
+│                                                          │
+│  ┌─────────────────────────────────────────────────┐    │
+│  │              对象头（Object Header）               │    │
+│  │  ┌────────────────────────────────────────────┐ │    │
+│  │  │  Mark Word（8 字节）                         │ │    │
+│  │  │  存储：哈希码、GC年龄（4bit）、偏向锁、锁标志位   │ │    │
+│  │  └────────────────────────────────────────────┘ │    │
+│  │  ┌────────────────────────────────────────────┐ │    │
+│  │  │  Klass Pointer（4 或 8 字节）               │ │    │
+│  │  │  指向方法区中的类元数据                       │ │    │
+│  │  └────────────────────────────────────────────┘ │    │
+│  └─────────────────────────────────────────────────┘    │
+│                                                          │
+│  ┌─────────────────────────────────────────────────┐    │
+│  │            实例数据（Instance Data）               │    │
+│  │  对象的字段值（按类型和对齐规则排列）                  │    │
+│  └─────────────────────────────────────────────────┘    │
+│                                                          │
+│  ┌─────────────────────────────────────────────────┐    │
+│  │              对齐填充（Padding）                   │    │
+│  │  确保对象大小是 8 字节的整数倍                       │    │
+│  └─────────────────────────────────────────────────┘    │
+└──────────────────────────────────────────────────────────┘
+```
+
+```java
+// 使用 JOL（Java Object Layout）查看对象布局
+// 依赖：org.openjdk.jol:jol-core
+
+// import org.openjdk.jol.info.ClassLayout;
+// System.out.println(ClassLayout.parseInstance(new Object()).toPrintable());
+
+// 手动估算：
+// 空对象 = 对象头（12字节，开启指针压缩）+ 填充（4字节）= 16字节
+// Integer 对象 = 对象头（12字节）+ int字段（4字节）= 16字节
+// String 对象 = 对象头（12字节）+ char[]引用（4字节）+ hash（4字节）+ ... = 约 32字节
+```
+
+## String 常量池（String Interning）
+
+String 常量池是堆中的一块特殊区域（JDK 7+ 移入堆中），用于缓存字符串字面量。
+
+```java
+public class StringPoolDemo {
+
+    public static void main(String[] args) {
+        // 字面量直接指向常量池
+        String s1 = "hello";
+        String s2 = "hello";
+        System.out.println(s1 == s2);       // true（同一个常量池对象）
+
+        // new 关键字在堆中创建新对象
+        String s3 = new String("hello");
+        System.out.println(s1 == s3);       // false（不同的对象）
+        System.out.println(s1.equals(s3));  // true（值相等）
+
+        // intern()：将字符串放入常量池，并返回常量池中的引用
+        String s4 = s3.intern();
+        System.out.println(s1 == s4);       // true（s4 指向常量池中已有的 "hello"）
+
+        // 字符串拼接
+        String s5 = "hel" + "lo";           // 编译期常量折叠，等于 "hello"
+        System.out.println(s1 == s5);       // true
+
+        String prefix = "hel";
+        String s6 = prefix + "lo";          // 运行期拼接，new StringBuilder().append()...toString()
+        System.out.println(s1 == s6);       // false（堆上的新对象）
+        System.out.println(s1 == s6.intern()); // true
+    }
+}
+```
+
+## Java 内存模型（JMM）
+
+JMM（Java Memory Model）定义了多线程程序中变量的**读写规则**，解决并发编程中的可见性、有序性和原子性问题。
+
+### 主内存与工作内存
+
+```
+┌──────────────────────────────────────────────────────────┐
+│                      Java 内存模型                         │
+│                                                          │
+│   线程 A                        线程 B                    │
+│  ┌───────────────┐            ┌───────────────┐          │
+│  │  工作内存（缓存） │            │  工作内存（缓存） │          │
+│  │  变量 x 副本   │            │  变量 x 副本   │          │
+│  └──────┬────────┘            └────────┬──────┘          │
+│         │ read/load/use                │                  │
+│         │ assign/store/write           │                  │
+│  ┌──────▼──────────────────────▼──────┐                  │
+│  │          主内存（Main Memory）       │                  │
+│  │              共享变量 x              │                  │
+│  └──────────────────────────────────────┘                │
+└──────────────────────────────────────────────────────────┘
+```
+
+每个线程有自己的工作内存（对应 CPU 缓存），变量的读写需要在工作内存与主内存之间同步。这导致了三类并发问题：
+
+| 问题 | 说明 | 解决方案 |
+|------|------|----------|
+| **可见性** | 一个线程修改了共享变量，其他线程看不到 | `volatile`、`synchronized`、`Lock` |
+| **有序性** | 编译器/CPU 可能对指令重排序 | `volatile`、`happens-before` 规则 |
+| **原子性** | 复合操作在多线程下不完整执行 | `synchronized`、`Lock`、`Atomic` 类 |
+
+### happens-before 规则
+
+JMM 通过 **happens-before** 关系定义了操作之间的内存可见性保证。如果操作 A happens-before 操作 B，则 A 的结果对 B 可见：
+
+```java
+// 1. 程序顺序规则：同一线程内，前面的操作 happens-before 后面的
+int x = 1;   // A
+int y = x;   // B：A happens-before B，B 可以读到 x=1
+
+// 2. 监视器锁规则：解锁 happens-before 后续对同一锁的加锁
+synchronized (obj) { sharedVar = 42; }   // 解锁
+// ... 其他线程 synchronized(obj) 加锁后，可以看到 sharedVar=42
+
+// 3. volatile 规则：对 volatile 变量的写 happens-before 后续的读
+volatile boolean ready = false;
+// 写线程：ready = true（同时刷新工作内存到主内存）
+// 读线程：if (ready) { ... }（能看到写线程在 ready=true 之前的所有写操作）
+
+// 4. 线程启动规则：start() happens-before 线程中的任何操作
+// 5. 线程终止规则：线程中所有操作 happens-before join() 返回
+// 6. 传递性：A happens-before B，B happens-before C → A happens-before C
+```
+
+### volatile 深入：防止指令重排序
+
+```java
+// 双重检查锁定（DCL）中 volatile 防止重排序的必要性
+public class SafePublication {
+
+    // 对象的发布：没有 volatile 可能导致"半初始化对象"被其他线程看到
+    private volatile static SafePublication instance;
+    private int value;
+
+    private SafePublication() {
+        this.value = 42;
+        // 对象初始化可能被重排序为：
+        // 1. 分配内存
+        // 2. 将引用赋给 instance（此时对象还未初始化！）
+        // 3. 调用构造函数初始化对象
+        // volatile 禁止步骤 2 和 3 的重排序
+    }
+
+    public static SafePublication getInstance() {
+        if (instance == null) {
+            synchronized (SafePublication.class) {
+                if (instance == null) {
+                    instance = new SafePublication(); // volatile 写
+                }
+            }
+        }
+        return instance; // volatile 读，保证看到完整初始化的对象
+    }
+}
+```
+
+## 常用 JVM 内存参数
+
+```bash
+# 堆内存
+-Xms512m               # 初始堆大小（建议与 -Xmx 相同，避免动态扩容）
+-Xmx4g                 # 最大堆大小
+-Xmn1g                 # 新生代大小
+
+# 栈内存
+-Xss512k               # 每个线程栈大小（默认 512k~1m）
+
+# 方法区（JDK8+ Metaspace）
+-XX:MetaspaceSize=256m      # 触发 Metaspace GC 的初始阈值
+-XX:MaxMetaspaceSize=512m   # Metaspace 上限，建议设置
+
+# 直接内存
+-XX:MaxDirectMemorySize=1g  # NIO 直接缓冲区大小上限
+
+# 打印 JVM 启动参数
+-XX:+PrintFlagsFinal        # 打印所有 JVM 参数最终值
+```
+
+<Tip>
+  建议将 `-Xms` 和 `-Xmx` 设为相同值，避免 JVM 频繁调整堆大小带来的开销。在容器环境下，使用 `-XX:+UseContainerSupport`（JDK 8u191+ 默认开启）让 JVM 感知容器内存限制。
+</Tip>
+
+## 小结
+
+| 内存区域 | 线程共享 | 主要内容 | 可能的异常 |
+|----------|----------|----------|-----------|
+| 堆 | ✅ 共享 | 对象实例、数组 | `OutOfMemoryError` |
+| 方法区/Metaspace | ✅ 共享 | 类信息、常量池、静态变量 | `OutOfMemoryError: Metaspace` |
+| JVM 栈 | ❌ 线程私有 | 栈帧（局部变量、操作数栈） | `StackOverflowError`、`OutOfMemoryError` |
+| 本地方法栈 | ❌ 线程私有 | native 方法栈帧 | `StackOverflowError`、`OutOfMemoryError` |
+| 程序计数器 | ❌ 线程私有 | 当前字节码指令地址 | 无 |

@@ -1,0 +1,367 @@
+---
+title: "Protocol Buffers 教程：Java 中使用 Protobuf 序列化"
+sidebarTitle: "Protobuf"
+description: "学习 Protocol Buffers 的 .proto 语法、Maven 插件生成 Java 代码、Builder 模式操作对象、序列化与反序列化，附完整代码示例。"
+---
+
+Protocol Buffers（简称 Protobuf）是 Google 开源的二进制序列化格式，相比 JSON 体积更小、解析更快，并且通过 `.proto` 文件强制定义数据结构，非常适合微服务间通信、数据存储等场景。
+
+## 为什么选择 Protobuf？
+
+<CardGroup cols={2}>
+  <Card title="体积小" icon="compress">
+    二进制编码，相同数据量通常只有 JSON 的 1/3 到 1/5
+  </Card>
+  <Card title="解析快" icon="bolt">
+    无需文本解析，反序列化速度比 JSON 快 5~10 倍
+  </Card>
+  <Card title="强类型" icon="shield">
+    通过 `.proto` 文件定义 schema，字段类型在编译期确定
+  </Card>
+  <Card title="跨语言" icon="globe">
+    支持 Java、Python、Go、C++、JavaScript 等几十种语言
+  </Card>
+</CardGroup>
+
+---
+
+## 添加 Maven 依赖
+
+```xml pom.xml
+<dependencies>
+    <dependency>
+        <groupId>com.google.protobuf</groupId>
+        <artifactId>protobuf-java</artifactId>
+        <version>3.24.0</version>
+    </dependency>
+</dependencies>
+
+<build>
+    <extensions>
+        <extension>
+            <groupId>kr.motd.maven</groupId>
+            <artifactId>os-maven-plugin</artifactId>
+            <version>1.7.1</version>
+        </extension>
+    </extensions>
+    <plugins>
+        <plugin>
+            <groupId>org.xolstice.maven.plugins</groupId>
+            <artifactId>protobuf-maven-plugin</artifactId>
+            <version>0.6.1</version>
+            <configuration>
+                <protocArtifact>
+                    com.google.protobuf:protoc:3.24.0:exe:${os.detected.classifier}
+                </protocArtifact>
+                <!-- .proto 文件目录 -->
+                <protoSourceRoot>
+                    ${project.basedir}/src/main/resources
+                </protoSourceRoot>
+            </configuration>
+            <executions>
+                <execution>
+                    <goals>
+                        <goal>compile</goal>
+                    </goals>
+                </execution>
+            </executions>
+        </plugin>
+    </plugins>
+</build>
+```
+
+---
+
+## .proto 文件语法
+
+### 基础语法示例
+
+```protobuf student.proto
+syntax = "proto3";
+
+// 防止不同文件中相同名称的 message 冲突
+package com.wdbyte.protobuf;
+
+// 生成的 Java 类所在包
+option java_package = "com.wdbyte.tool.protos";
+
+// 是否生成多个 Java 文件（每个 message 一个文件）
+option java_multiple_files = false;
+
+// 生成的外部类名（当 java_multiple_files = false 时有效）
+option java_outer_classname = "StudentProtos";
+
+message Student {
+    optional string id   = 1;  // 字段编号从 1 开始
+    optional string name = 2;
+}
+```
+
+### 复杂结构示例（通讯录）
+
+```protobuf addressbook.proto
+syntax = "proto3";
+
+package com.wdbyte.protobuf;
+
+option java_multiple_files = true;
+option java_package = "com.wdbyte.tool.protos";
+option java_outer_classname = "AddressBookProtos";
+
+message Person {
+    optional int32  id    = 1;
+    optional string name  = 2;
+    optional string email = 3;
+
+    // 枚举类型
+    enum PhoneType {
+        MOBILE = 0;
+        HOME   = 1;
+        WORK   = 2;
+    }
+
+    // 嵌套 message
+    message PhoneNumber {
+        optional string    number = 1;
+        optional PhoneType type   = 2;
+    }
+
+    // repeated 表示数组/列表
+    repeated PhoneNumber phones = 4;
+}
+
+// 包含多个 Person 的通讯录
+message AddressBook {
+    repeated Person people = 1;
+}
+```
+
+### 字段类型速查
+
+| Proto 类型 | Java 类型 | 说明 |
+|-----------|----------|------|
+| `int32` | `int` | 32 位整数 |
+| `int64` | `long` | 64 位整数 |
+| `float` | `float` | 单精度浮点 |
+| `double` | `double` | 双精度浮点 |
+| `bool` | `boolean` | 布尔值 |
+| `string` | `String` | UTF-8 字符串 |
+| `bytes` | `ByteString` | 字节数组 |
+| `repeated T` | `List<T>` | 列表 |
+| `map<K,V>` | `Map<K,V>` | 字典 |
+
+---
+
+## 生成 Java 代码
+
+执行 Maven 命令，`protoc` 编译器会根据 `.proto` 文件生成 Java 类：
+
+```bash
+mvn compile
+```
+
+生成的类位于 `target/generated-sources/protobuf/java/` 目录，Maven 会自动将其加入编译路径。
+
+---
+
+## 使用生成的 Java API
+
+### Builder 模式构建对象
+
+Protobuf 生成的类是不可变的（immutable），必须通过 Builder 模式创建：
+
+```java
+import com.wdbyte.tool.protos.Person;
+import com.wdbyte.tool.protos.Person.PhoneNumber;
+import com.wdbyte.tool.protos.Person.PhoneType;
+import com.wdbyte.tool.protos.AddressBook;
+
+// 构建电话号码
+PhoneNumber phone = PhoneNumber.newBuilder()
+    .setNumber("18388888888")
+    .setType(PhoneType.HOME)
+    .build();
+
+// 构建 Person
+Person person = Person.newBuilder()
+    .setId(1)
+    .setName("www.wdbyte.com")
+    .setEmail("hello@wdbyte.com")
+    .addPhones(phone)      // 添加到 repeated 字段
+    .build();
+
+// 链式构建 AddressBook
+AddressBook addressBook = AddressBook.newBuilder()
+    .addPeople(
+        Person.newBuilder()
+              .setId(2)
+              .setName("aLang")
+              .setEmail("alang@example.com")
+              .addPhones(
+                  PhoneNumber.newBuilder()
+                             .setNumber("13800138000")
+                             .setType(PhoneType.MOBILE)
+              )
+    )
+    .build();
+
+System.out.println(addressBook);
+```
+
+### 修改已有对象（toBuilder）
+
+```java
+// 从已有对象创建可修改的 Builder
+Person updatedPerson = person.toBuilder()
+    .setEmail("new@wdbyte.com")
+    .addPhones(
+        PhoneNumber.newBuilder()
+                   .setNumber("400-800-1234")
+                   .setType(PhoneType.WORK)
+                   .build()
+    )
+    .build();
+```
+
+---
+
+## 序列化与反序列化
+
+### 序列化为字节数组
+
+```java
+// 序列化为字节数组
+byte[] bytes = addressBook.toByteArray();
+System.out.println("序列化字节数：" + bytes.length);
+
+// 反序列化：字节数组 → 对象
+AddressBook parsed = AddressBook.parseFrom(bytes);
+System.out.println("反序列化结果：");
+System.out.println(parsed);
+```
+
+### 序列化到文件 / 从文件读取
+
+```java
+// 序列化写入文件
+try (FileOutputStream fos = new FileOutputStream("addressbook.bin")) {
+    addressBook.writeTo(fos);
+}
+
+// 从文件反序列化
+try (FileInputStream fis = new FileInputStream("addressbook.bin")) {
+    AddressBook loaded = AddressBook.parseFrom(fis);
+    System.out.println("从文件加载：");
+    loaded.getPeopleList().forEach(p ->
+        System.out.println(p.getName() + " - " + p.getEmail())
+    );
+}
+```
+
+### 与 JSON 互转（protobuf-java-util）
+
+```xml
+<dependency>
+    <groupId>com.google.protobuf</groupId>
+    <artifactId>protobuf-java-util</artifactId>
+    <version>3.24.0</version>
+</dependency>
+```
+
+```java
+import com.google.protobuf.util.JsonFormat;
+
+// Protobuf → JSON
+String json = JsonFormat.printer()
+    .includingDefaultValueFields()
+    .print(person);
+System.out.println(json);
+
+// JSON → Protobuf
+Person.Builder builder = Person.newBuilder();
+JsonFormat.parser().merge(json, builder);
+Person fromJson = builder.build();
+```
+
+---
+
+## oneof：互斥字段
+
+```protobuf
+message PaymentRequest {
+    string order_id = 1;
+    float  amount   = 2;
+
+    // 只能设置其中一个支付方式
+    oneof payment_method {
+        string credit_card = 3;
+        string alipay      = 4;
+        string wechat_pay  = 5;
+    }
+}
+```
+
+```java
+PaymentRequest req = PaymentRequest.newBuilder()
+    .setOrderId("ORD-001")
+    .setAmount(99.9f)
+    .setAlipay("user@alipay.com")
+    .build();
+
+// 检查设置了哪种支付方式
+switch (req.getPaymentMethodCase()) {
+    case CREDIT_CARD: System.out.println("信用卡"); break;
+    case ALIPAY:      System.out.println("支付宝"); break;
+    case WECHAT_PAY:  System.out.println("微信支付"); break;
+    default:          System.out.println("未设置支付方式");
+}
+```
+
+---
+
+## map 字段
+
+```protobuf
+message Config {
+    string name = 1;
+    map<string, string> properties = 2;
+}
+```
+
+```java
+Config config = Config.newBuilder()
+    .setName("app-config")
+    .putProperties("timeout", "30s")
+    .putProperties("maxRetry", "3")
+    .build();
+
+// 读取 map
+Map<String, String> props = config.getPropertiesMap();
+System.out.println(props.get("timeout")); // 30s
+```
+
+---
+
+## 最佳实践
+
+<Warning>
+**永远不要重用字段编号！** 如果你想删除某个字段，应该用 `reserved` 关键字保留该编号，防止将来误用导致数据错乱。
+</Warning>
+
+```protobuf
+message User {
+    reserved 3, 5 to 7;     // 保留字段编号
+    reserved "old_field";    // 保留字段名
+
+    int32  id   = 1;
+    string name = 2;
+    // 字段 3 曾经是 email，已删除，用 reserved 保护
+    string phone = 4;
+}
+```
+
+<Tip>
+- 在 proto3 中，所有字段默认都是 `optional`，不存在强制必填
+- 字段编号 1~15 使用 1 字节编码，16~2047 使用 2 字节，因此高频字段尽量用小编号
+- 推荐为 nullable 语义的字段显式加上 `optional` 修饰符，便于在生成的代码中调用 `hasXxx()` 判断是否设置
+</Tip>

@@ -1,0 +1,390 @@
+---
+title: "Linux 常用命令与工具：Java 开发者实用技巧"
+sidebarTitle: "Linux 技巧"
+description: "Java 开发者必备的 Linux 实用技巧：crontab 定时任务、Tomcat 多实例配置、进程端口排查命令、日志分析与环境变量配置，附实用示例。"
+---
+
+作为 Java 开发者，服务器运维知识是必不可少的。掌握这些 Linux 技巧，能让你在排查线上问题、配置服务、管理定时任务时更加得心应手。
+
+---
+
+## crontab 定时任务
+
+`crontab` 是 Linux 上最常用的定时任务工具，可以按分钟、小时、天、月、星期触发脚本。
+
+### 基本操作
+
+```bash
+# 编辑当前用户的定时任务
+crontab -e
+
+# 查看当前用户的定时任务列表
+crontab -l
+
+# 删除当前用户的所有定时任务（谨慎！）
+crontab -r
+
+# 查看其他用户的定时任务（需要 root）
+crontab -u username -l
+```
+
+### 语法格式
+
+```
+┌────────── 分钟 (0-59)
+│  ┌─────── 小时 (0-23)
+│  │  ┌──── 日期 (1-31)
+│  │  │  ┌─ 月份 (1-12)
+│  │  │  │ ┌── 星期 (0-7, 0 和 7 都表示星期日)
+│  │  │  │ │
+*  *  *  * *  执行的命令
+```
+
+```bash
+# 每分钟执行一次
+* * * * * /opt/scripts/check.sh
+
+# 每天凌晨 2:30 执行备份
+30 2 * * * /opt/scripts/backup.sh >> /var/log/backup.log 2>&1
+
+# 每周一早上 9 点发报告
+0 9 * * 1 /opt/scripts/weekly_report.sh
+
+# 每小时的第 0 分钟执行
+0 * * * * /opt/scripts/hourly_clean.sh
+
+# 每 5 分钟执行一次
+*/5 * * * * /opt/scripts/heartbeat.sh
+
+# 每天 0 点、8 点、16 点执行
+0 0,8,16 * * * /opt/scripts/sync.sh
+
+# 每月 1 号凌晨 1 点执行月度归档
+0 1 1 * * /opt/scripts/monthly_archive.sh
+
+# 每天 3 点清理 7 天前的日志
+0 3 * * * find /var/log/myapp -name "*.log" -mtime +7 -delete
+```
+
+### 环境变量问题
+
+crontab 执行环境比较简洁，通常没有 `PATH`、`JAVA_HOME` 等变量，建议在脚本中明确指定：
+
+```bash
+#!/bin/bash
+# /opt/scripts/start-job.sh
+
+# 设置必要的环境变量
+export JAVA_HOME=/usr/lib/jvm/java-17-openjdk
+export PATH=$JAVA_HOME/bin:$PATH
+
+# 切换到项目目录
+cd /opt/myapp
+
+# 执行 Java 程序
+/usr/bin/java -jar scheduler-job.jar >> /var/log/myapp/job.log 2>&1
+```
+
+```bash
+# crontab 中调用脚本
+0 2 * * * /opt/scripts/start-job.sh
+```
+
+---
+
+## Tomcat 多实例部署
+
+在同一台服务器上运行多个 Tomcat 实例（如不同项目、不同版本），需要修改端口避免冲突。
+
+### 端口说明
+
+每个 Tomcat 实例需要三个不同的端口：
+
+| 端口 | 配置位置 | 默认值 | 说明 |
+|------|---------|--------|------|
+| HTTP | `Connector port` | 8080 | 接受 HTTP 请求 |
+| Shutdown | `Server port` | 8005 | 接受 shutdown 命令 |
+| AJP | `Connector port` (AJP) | 8009 | Apache 与 Tomcat 通信 |
+
+### 实例配置（server.xml）
+
+```xml 实例1：/opt/tomcat1/conf/server.xml
+<!-- Shutdown 端口 -->
+<Server port="8005" shutdown="SHUTDOWN">
+
+  <Service name="Catalina">
+    <!-- HTTP 端口 -->
+    <Connector port="8080" protocol="HTTP/1.1"
+               connectionTimeout="20000"
+               redirectPort="8443" />
+    <!-- AJP 端口（不需要可注释掉） -->
+    <!-- <Connector port="8009" protocol="AJP/1.3" /> -->
+
+    <Engine name="Catalina" defaultHost="localhost">
+      <Host name="localhost" appBase="webapps" />
+    </Engine>
+  </Service>
+</Server>
+```
+
+```xml 实例2：/opt/tomcat2/conf/server.xml
+<!-- 修改所有端口，避免与实例1冲突 -->
+<Server port="8105" shutdown="SHUTDOWN">
+
+  <Service name="Catalina">
+    <Connector port="8180" protocol="HTTP/1.1"
+               connectionTimeout="20000"
+               redirectPort="8543" />
+
+    <Engine name="Catalina" defaultHost="localhost">
+      <Host name="localhost" appBase="webapps" />
+    </Engine>
+  </Service>
+</Server>
+```
+
+```bash
+# 分别启动两个实例
+/opt/tomcat1/bin/startup.sh
+/opt/tomcat2/bin/startup.sh
+
+# 分别关闭
+/opt/tomcat1/bin/shutdown.sh
+/opt/tomcat2/bin/shutdown.sh
+```
+
+---
+
+## Java 进程与端口排查
+
+### 查找 Java 进程
+
+```bash
+# 查看所有 Java 进程（最实用）
+ps aux | grep java
+
+# 只显示进程 ID
+pgrep -f java
+
+# 查看特定应用的进程
+ps aux | grep "myapp.jar"
+
+# 显示 JVM 进程（JDK 工具）
+jps -l
+
+# 查看某个进程的完整启动命令
+cat /proc/12345/cmdline | tr '\0' ' '
+```
+
+### 查找端口占用
+
+```bash
+# 查看所有监听的 TCP 端口
+netstat -tlnp
+
+# 查找占用 8080 端口的进程
+netstat -tlnp | grep 8080
+
+# 使用 lsof 查找端口占用（更详细）
+lsof -i:8080
+
+# 使用 ss 命令（更现代，推荐）
+ss -tlnp | grep 8080
+
+# 杀死占用 8080 端口的进程
+fuser -k 8080/tcp
+```
+
+### 查看线程级 CPU
+
+```bash
+# 查看进程中所有线程的 CPU 使用（H 表示显示线程）
+top -H -p 12345
+
+# 使用 jstack 打印线程栈（分析死锁、CPU 飙升）
+jstack 12345 > thread_dump.txt
+
+# 找出 CPU 最高的线程（nid 是十六进制线程 ID）
+# 1. 找到 CPU 高的线程 TID
+top -H -p 12345 | head -20
+# 2. 将 TID 转为十六进制
+printf "%x\n" 12389   # 输出 3065
+# 3. 在 jstack 输出中搜索
+grep "3065" thread_dump.txt -A 30
+```
+
+---
+
+## 日志查看与分析
+
+```bash
+# 实时跟踪日志（最常用）
+tail -f /var/log/myapp/app.log
+
+# 实时跟踪并高亮关键字
+tail -f app.log | grep --color=auto "ERROR\|WARN"
+
+# 查看最后 100 行
+tail -n 100 app.log
+
+# 搜索包含异常的日志（递归搜索）
+grep -r "Exception" /var/log/myapp/
+
+# 统计异常出现次数
+grep -c "NullPointerException" app.log
+
+# 搜索并显示上下文（前后 5 行）
+grep -n "OutOfMemoryError" app.log -A 5 -B 5
+
+# 查看某时间段的日志（如今天的错误）
+grep "2024-01-15" app.log | grep "ERROR"
+
+# 按时间排序查找最新的日志文件
+ls -lt /var/log/myapp/*.log | head -5
+```
+
+---
+
+## 系统资源监控
+
+```bash
+# 内存使用情况（-h 表示人类可读格式）
+free -h
+
+# 磁盘使用情况
+df -h
+
+# 查看磁盘 IO
+iostat -x 1 5   # 每秒输出，共 5 次
+
+# 查看网络流量
+nethogs          # 按进程显示网络流量
+
+# 查看 CPU 信息
+lscpu
+nproc            # CPU 核数
+
+# 查看内存详细信息
+cat /proc/meminfo
+
+# 实时查看系统负载（综合监控，推荐）
+htop             # 比 top 更友好（需安装：yum install htop）
+```
+
+---
+
+## 环境变量配置
+
+### 设置 JAVA_HOME
+
+```bash
+# 查找已安装的 JDK 路径
+which java
+java -XshowSettings:all -version 2>&1 | grep java.home
+
+# 编辑 ~/.bashrc（当前用户生效）
+vim ~/.bashrc
+```
+
+```bash ~/.bashrc
+# Java 环境变量
+export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+export PATH=$JAVA_HOME/bin:$PATH
+
+# Maven 环境变量
+export MAVEN_HOME=/opt/maven
+export PATH=$MAVEN_HOME/bin:$PATH
+
+# 自定义应用目录
+export APP_HOME=/opt/myapp
+export APP_LOG=$APP_HOME/logs
+```
+
+```bash
+# 使配置立即生效（不用重新登录）
+source ~/.bashrc
+
+# 验证
+echo $JAVA_HOME
+java -version
+```
+
+### 多 JDK 版本管理（update-alternatives）
+
+```bash
+# 注册多个 JDK 版本
+sudo update-alternatives --install /usr/bin/java java \
+    /usr/lib/jvm/java-17-openjdk/bin/java 1700
+
+sudo update-alternatives --install /usr/bin/java java \
+    /usr/lib/jvm/java-21-openjdk/bin/java 2100
+
+# 切换版本（交互式选择）
+sudo update-alternatives --config java
+```
+
+---
+
+## Manjaro Linux 开发环境搭建
+
+如果你在使用 Manjaro Linux 开发 Java 项目，以下是快速搭建步骤：
+
+```bash
+# 更新系统
+sudo pacman -Syu
+
+# 安装 JDK（Arch/Manjaro 使用 pacman）
+sudo pacman -S jdk17-openjdk
+# 或安装多个版本
+sudo pacman -S jdk17-openjdk jdk21-openjdk
+
+# 切换 JDK 版本
+archlinux-java set java-17-openjdk
+archlinux-java status   # 查看当前版本
+
+# 安装 Maven
+sudo pacman -S maven
+
+# 安装 IntelliJ IDEA（推荐使用 AUR）
+yay -S intellij-idea-community-edition
+# 或 Ultimate 版
+yay -S intellij-idea-ultimate-edition
+
+# 安装 Docker（Java 微服务开发常用）
+sudo pacman -S docker
+sudo systemctl enable --now docker
+sudo usermod -aG docker $USER
+```
+
+---
+
+## 常用命令速查
+
+```bash
+# 文件操作
+find /opt -name "*.jar" -size +100M    # 查找大于 100MB 的 jar 文件
+du -sh /opt/myapp                       # 查看目录大小
+cp -r /opt/myapp /opt/myapp-backup      # 递归复制
+tar -czf backup.tar.gz /opt/myapp       # 打包压缩
+
+# 网络诊断
+curl -v http://localhost:8080/health    # 测试接口
+wget -O /dev/null http://example.com    # 测试下载速度
+telnet localhost 8080                   # 测试端口连通性
+nc -zv localhost 8080                   # 更现代的端口测试
+
+# 权限管理
+chmod +x /opt/scripts/start.sh          # 添加执行权限
+chown -R tomcat:tomcat /opt/myapp       # 修改文件所属用户和组
+ls -la /opt/myapp                       # 查看文件权限
+
+# 文本处理
+awk '{print $NF}' error.log             # 打印每行最后一列
+sed -i 's/8080/9090/g' server.xml       # 替换文件中的端口
+wc -l app.log                           # 统计日志行数
+sort error.log | uniq -c | sort -rn     # 统计重复行并排序
+```
+
+<Tip>
+建议将常用的排查命令整理为 Shell 函数或别名，放入 `~/.bashrc`，例如：`alias jps-detail='jps -l -v'`，`alias log-tail='tail -f /opt/myapp/logs/app.log'`。
+</Tip>

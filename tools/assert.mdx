@@ -1,0 +1,307 @@
+---
+title: "Java Assert 断言：使用与最佳实践"
+sidebarTitle: "断言"
+description: "深入理解 Java 内置 assert 关键字、JUnit 断言与 AssertJ 流式断言的区别与最佳实践，掌握在开发与测试中正确使用断言的方法。"
+---
+
+断言（Assertion）是程序中用于验证某个条件必须为真的一种检查机制。Java 提供了内置的 `assert` 关键字，测试框架也提供了更丰富的断言 API。理解它们的适用场景，有助于编写出更健壮、更易调试的代码。
+
+---
+
+## Java 内置 assert 关键字
+
+### 基本语法
+
+```java
+// 形式一：简单断言
+assert condition;
+
+// 形式二：带错误消息的断言
+assert condition : errorMessage;
+```
+
+```java
+public double divide(double a, double b) {
+    // 断言除数不为 0（这是方法的内部不变量）
+    assert b != 0 : "除数不能为 0，当前值：" + b;
+    return a / b;
+}
+
+public int getElement(int[] arr, int index) {
+    assert arr != null : "数组不能为 null";
+    assert index >= 0 && index < arr.length
+        : "索引越界：index=" + index + ", length=" + arr.length;
+    return arr[index];
+}
+```
+
+### 启用 assert（-ea JVM 参数）
+
+<Warning>
+Java 的 `assert` **默认是禁用的**，必须在 JVM 启动时加上 `-ea`（enable assertions）参数才会生效。不加参数时，`assert` 语句完全不执行，就像注释一样。
+</Warning>
+
+```bash
+# 启用所有断言
+java -ea MyApp
+
+# 启用特定类的断言
+java -ea:com.example.MyClass MyApp
+
+# 启用特定包的断言
+java -ea:com.example.service... MyApp
+
+# 在 IDEA 中启用：Run Configuration → VM options → 填写 -ea
+```
+
+### 什么时候使用 assert
+
+```java
+// ✅ 正确：用于检查方法内部的不变量（invariant）
+private void processData(List<String> data) {
+    // 调用者有责任传入非 null 列表，assert 用于开发期调试
+    assert data != null;
+    assert !data.isEmpty() : "数据列表不应为空";
+
+    // ... 处理数据
+}
+
+// ✅ 正确：验证方法执行后的后置条件
+public List<String> sortAndDeduplicate(List<String> input) {
+    List<String> result = // ... 排序去重逻辑
+    assert isSorted(result) : "结果应该是有序的";
+    assert result.size() <= input.size() : "去重后数量不应增加";
+    return result;
+}
+
+// ❌ 错误：不要用 assert 验证公共方法的入参（应该用异常）
+public void createUser(String name) {
+    assert name != null; // ❌ 生产环境 assert 默认关闭，这条检查会失效！
+
+    // ✅ 正确方式：使用异常验证外部输入
+    if (name == null) {
+        throw new IllegalArgumentException("name 不能为 null");
+    }
+}
+```
+
+---
+
+## assert 与异常的区别
+
+| 对比维度 | `assert` | 异常（Exception） |
+|---------|---------|-----------------|
+| 默认状态 | 生产环境通常禁用 | 始终生效 |
+| 适用场景 | 内部不变量、调试辅助 | 外部输入验证、业务错误 |
+| 面向对象 | 开发者（内部约定） | 调用方（公共契约） |
+| 恢复性 | 不可恢复（程序 bug） | 可捕获处理 |
+| 性能影响 | 无（禁用时零开销） | 有（对象创建、栈展开） |
+
+```java
+// assert 适合这种场景：
+private Node findParent(Node node) {
+    Node parent = // ... 查找逻辑
+    // 根据算法设计，parent 绝对不会是 null
+    // 如果是 null，说明程序有 bug，用 assert 标记
+    assert parent != null : "算法错误：找不到父节点";
+    return parent;
+}
+
+// 异常适合这种场景：
+public User getUserById(Long id) {
+    if (id == null || id <= 0) {
+        throw new IllegalArgumentException("id 必须是正整数");
+    }
+    return userRepository.findById(id)
+        .orElseThrow(() -> new UserNotFoundException("用户不存在：" + id));
+}
+```
+
+---
+
+## JUnit 断言
+
+JUnit 5 的 `Assertions` 类提供了丰富的断言方法，专门用于测试代码：
+
+```java
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+
+@Test
+void testJUnitAssertions() {
+    // 相等断言
+    Assertions.assertEquals(42, calculate(6, 7));
+    Assertions.assertEquals(42, calculate(6, 7), "6 * 7 应等于 42");
+
+    // 不相等断言
+    Assertions.assertNotEquals(0, calculate(6, 7));
+
+    // null 断言
+    Assertions.assertNull(null);
+    Assertions.assertNotNull("hello");
+
+    // 布尔断言
+    Assertions.assertTrue(3 > 2);
+    Assertions.assertFalse(3 < 2);
+
+    // 数组相等
+    Assertions.assertArrayEquals(new int[]{1, 2, 3}, new int[]{1, 2, 3});
+
+    // 异常断言
+    Assertions.assertThrows(ArithmeticException.class,
+        () -> divide(10, 0));
+
+    // 分组断言（全部执行，不提前中断）
+    Assertions.assertAll(
+        () -> Assertions.assertEquals("aLang", user.getName()),
+        () -> Assertions.assertEquals(27,      user.getAge()),
+        () -> Assertions.assertNotNull(user.getEmail())
+    );
+}
+```
+
+---
+
+## AssertJ 流式断言
+
+AssertJ 提供了更接近自然语言的流式（fluent）断言 API，错误信息更友好，IDE 自动补全也更好用。
+
+### 添加依赖
+
+```xml pom.xml
+<dependency>
+    <groupId>org.assertj</groupId>
+    <artifactId>assertj-core</artifactId>
+    <version>3.24.2</version>
+    <scope>test</scope>
+</dependency>
+```
+
+<Note>
+Spring Boot Test 已经内置了 AssertJ，`spring-boot-starter-test` 包含它，无需额外添加依赖。
+</Note>
+
+### 基础断言
+
+```java
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.assertThatCode;
+
+@Test
+void testAssertJ() {
+    String name = "aLang";
+
+    // 基础
+    assertThat(name).isEqualTo("aLang");
+    assertThat(name).isNotNull();
+    assertThat(name).isNotEmpty();
+    assertThat(name).isInstanceOf(String.class);
+
+    // 字符串
+    assertThat(name).startsWith("a")
+                    .endsWith("ang")
+                    .contains("La")
+                    .hasSize(5)
+                    .isEqualToIgnoringCase("ALANG");
+
+    // 数字
+    int age = 27;
+    assertThat(age).isGreaterThan(18)
+                   .isLessThan(100)
+                   .isBetween(20, 30)
+                   .isPositive();
+}
+```
+
+### 集合断言
+
+```java
+List<String> languages = Arrays.asList("java", "python", "go", "rust");
+
+assertThat(languages)
+    .isNotEmpty()
+    .hasSize(4)
+    .contains("java", "go")              // 包含（顺序无关）
+    .containsExactly("java", "python", "go", "rust") // 包含且顺序一致
+    .doesNotContain("c++")
+    .allMatch(s -> s.length() > 1)       // 所有元素满足条件
+    .anyMatch(s -> s.equals("java"))     // 任一元素满足条件
+    .noneMatch(s -> s.isEmpty());        // 没有元素满足条件
+```
+
+### 对象断言
+
+```java
+Person person = new Person("aLang", 27, Arrays.asList("java", "go"));
+
+assertThat(person)
+    .isNotNull()
+    .extracting(Person::getName, Person::getAge)
+    .containsExactly("aLang", 27);
+
+// 递归相等（深度比较）
+assertThat(person)
+    .usingRecursiveComparison()
+    .isEqualTo(new Person("aLang", 27, Arrays.asList("java", "go")));
+```
+
+### 异常断言
+
+```java
+// 断言抛出异常（流式）
+assertThatThrownBy(() -> Integer.parseInt("not-a-number"))
+    .isInstanceOf(NumberFormatException.class)
+    .hasMessageContaining("not-a-number");
+
+// 断言不抛出异常
+assertThatCode(() -> Integer.parseInt("42"))
+    .doesNotThrowAnyException();
+```
+
+---
+
+## AssertJ vs JUnit 断言
+
+```java
+// 同样的测试，对比两种写法
+
+// JUnit 5 风格
+Assertions.assertEquals("aLang", user.getName());
+Assertions.assertTrue(user.getAge() > 18);
+Assertions.assertNotNull(user.getEmail());
+
+// AssertJ 流式风格（更具可读性，错误信息更详细）
+assertThat(user.getName()).isEqualTo("aLang");
+assertThat(user.getAge()).isGreaterThan(18);
+assertThat(user.getEmail()).isNotNull();
+```
+
+<Tip>
+**何时选择 AssertJ？** 当需要以下特性时，优先选择 AssertJ：
+- 链式调用，对同一对象做多个断言
+- 集合类型的复杂断言（`contains`、`allMatch` 等）
+- 需要更详细、更人性化的失败提示信息
+- 递归对象比较
+
+**何时用 JUnit 断言？** 简单的相等、null 检查场景，JUnit 内置断言已经足够，不必引入额外依赖。
+</Tip>
+
+---
+
+## 最佳实践总结
+
+<Steps>
+  <Step title="区分 assert 与异常">
+    `assert` 用于开发期检查内部不变量；公共方法的入参校验始终用异常
+  </Step>
+  <Step title="生产代码不依赖 assert">
+    不要在生产业务逻辑中依赖 assert 的结果，因为它可能被禁用
+  </Step>
+  <Step title="测试中优先 AssertJ">
+    测试代码中推荐用 AssertJ 替代原生 JUnit 断言，链式调用更易读
+  </Step>
+  <Step title="每次测试一件事">
+    每个测试方法只验证一个行为，断言失败时能快速定位问题
+  </Step>
+</Steps>

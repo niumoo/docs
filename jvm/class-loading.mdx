@@ -1,0 +1,335 @@
+---
+title: "JVM 类加载机制：加载、链接与初始化"
+sidebarTitle: "类加载"
+description: "全面讲解 JVM 类加载生命周期、双亲委派模型、自定义类加载器、热部署原理与 Java 9 模块系统对类加载的影响。"
+---
+
+当你编写的 Java 源代码被编译为 `.class` 文件后，JVM 通过类加载机制将其读入内存，转换为运行时可用的类型。理解类加载不仅能帮助你排查 `ClassNotFoundException`、`ClassCastException` 等问题，还是实现插件系统、热部署等高级功能的基础。
+
+## 类加载的生命周期
+
+一个类从磁盘上的 `.class` 文件到 JVM 中可以使用的类型，需要经历以下 7 个阶段：
+
+```
+加载     链接                          初始化   使用    卸载
+(Loading)  (Linking)                  (Init)  (Using) (Unloading)
+   │     ┌──────────────────────────┐    │       │       │
+   ▼     │  验证  →  准备  →  解析   │    ▼       ▼       ▼
+  读取  → └──────────────────────────┘ → 执行  → 创建  → 释放
+ 字节码    Verification Preparation      <clinit>  对象   内存
+          Resolution
+```
+
+<Steps>
+  <Step title="加载（Loading）">
+    类加载器通过类的全限定名获取 `.class` 字节流（可来自文件系统、网络、JAR、数据库等），将其解析为方法区中的运行时数据结构，并在堆中创建对应的 `java.lang.Class` 对象（作为方法区数据的访问入口）。
+  </Step>
+  <Step title="验证（Verification）">
+    确保 `.class` 文件的字节流符合 JVM 规范，防止恶意代码损害 JVM。包括：
+    - **文件格式验证**：魔数（`0xCAFEBABE`）、版本号
+    - **元数据验证**：类是否有父类，是否继承了 `final` 类
+    - **字节码验证**：数据类型是否合法，跳转指令是否正确
+    - **符号引用验证**：引用的类/方法/字段是否存在
+  </Step>
+  <Step title="准备（Preparation）">
+    为类的**静态变量**在方法区分配内存，并赋**零值**（不是初始值）：
+
+    ```java
+    public static int VALUE = 100; // 准备阶段：VALUE = 0（零值）
+                                   // 初始化阶段：VALUE = 100（真正赋值）
+    public static final int CONST = 100; // 常量：准备阶段直接赋值 100
+    ```
+  </Step>
+  <Step title="解析（Resolution）">
+    将常量池中的**符号引用**替换为**直接引用**（内存地址）。包括类/接口、字段、方法的解析。这一步可以在初始化之后延迟执行（懒解析）。
+  </Step>
+  <Step title="初始化（Initialization）">
+    执行类的 `<clinit>()` 方法，这是编译器自动收集类中所有**静态变量赋值语句**和**静态代码块**的合集，按源码顺序执行。
+
+    JVM 保证 `<clinit>()` 在多线程环境下的正确同步，因此静态初始化是线程安全的。
+  </Step>
+  <Step title="使用（Using）">
+    类加载完成后，可以创建实例、调用方法、访问字段。
+  </Step>
+  <Step title="卸载（Unloading）">
+    类被卸载的条件极为苛刻：该类的所有实例被 GC，该类的 `Class` 对象不再被引用，且加载该类的类加载器被 GC。JDK 自带的类（Bootstrap/Extension/App 加载器加载的）**永远不会被卸载**。
+  </Step>
+</Steps>
+
+### 类初始化的触发时机
+
+以下情况会触发类的初始化（称为"主动引用"）：
+
+```java
+public class InitDemo {
+    static {
+        System.out.println("InitDemo 被初始化");
+    }
+    public static int value = 42;
+    public static final String CONSTANT = "常量"; // 编译期常量，不触发初始化
+}
+
+public class Main {
+    public static void main(String[] args) throws Exception {
+        // 1. new 实例 → 触发初始化
+        new InitDemo();
+
+        // 2. 访问静态字段 → 触发初始化（除编译期 final 常量外）
+        System.out.println(InitDemo.value); // 触发
+        System.out.println(InitDemo.CONSTANT); // 不触发（直接从常量池读取）
+
+        // 3. 调用静态方法 → 触发初始化
+        // InitDemo.someStaticMethod();
+
+        // 4. 反射 → 触发初始化
+        Class.forName("InitDemo"); // 触发（forName 默认 initialize=true）
+        Class.forName("InitDemo", false, InitDemo.class.getClassLoader()); // 不触发
+
+        // 5. 初始化子类 → 触发父类初始化
+
+        // 6. JVM 启动时的主类 → 触发初始化
+    }
+}
+```
+
+## 类加载器体系
+
+### 三层类加载器（JDK 8）
+
+```
+Bootstrap ClassLoader（启动类加载器）
+        │ 委派
+        ▼
+Extension ClassLoader（扩展类加载器）
+        │ 委派
+        ▼
+Application ClassLoader（应用类加载器）
+        │ 委派
+        ▼
+Custom ClassLoader（自定义类加载器）
+```
+
+| 类加载器 | 实现 | 加载路径 |
+|----------|------|----------|
+| Bootstrap | C++ 实现，无 Java 对象 | `$JAVA_HOME/lib`（`rt.jar`、`tools.jar`） |
+| Extension / Platform | `sun.misc.Launcher$ExtClassLoader` | `$JAVA_HOME/lib/ext`、`java.ext.dirs` 指定目录 |
+| Application / System | `sun.misc.Launcher$AppClassLoader` | classpath（`-cp` 指定的目录和 JAR） |
+
+```java
+public class ClassLoaderDemo {
+    public static void main(String[] args) {
+        // 获取类加载器
+        ClassLoader appCL = ClassLoaderDemo.class.getClassLoader();
+        System.out.println("应用类加载器: " + appCL);                  // AppClassLoader
+
+        ClassLoader extCL = appCL.getParent();
+        System.out.println("扩展类加载器: " + extCL);                  // ExtClassLoader
+
+        ClassLoader bootstrapCL = extCL.getParent();
+        System.out.println("启动类加载器: " + bootstrapCL);            // null（Bootstrap 无 Java 对象）
+
+        // String 由 Bootstrap 加载器加载
+        System.out.println("String 的加载器: " + String.class.getClassLoader()); // null
+    }
+}
+```
+
+### 双亲委派模型（Parent Delegation Model）
+
+类加载请求总是先委派给父类加载器处理，只有父类加载器无法完成时，才由子类加载器自行加载。
+
+```java
+// ClassLoader.loadClass() 的简化实现
+protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+    synchronized (getClassLoadingLock(name)) {
+        // 1. 先检查是否已加载
+        Class<?> c = findLoadedClass(name);
+        if (c == null) {
+            try {
+                if (parent != null) {
+                    c = parent.loadClass(name, false); // 2. 委派父加载器
+                } else {
+                    c = findBootstrapClassOrNull(name); // 3. 委派 Bootstrap
+                }
+            } catch (ClassNotFoundException e) {
+                // 父加载器无法加载，继续由自己加载
+            }
+            if (c == null) {
+                c = findClass(name); // 4. 父加载器失败，自己加载
+            }
+        }
+        if (resolve) resolveClass(c);
+        return c;
+    }
+}
+```
+
+**双亲委派的好处：**
+
+1. **安全性**：防止用户自定义 `java.lang.String` 替换 JDK 核心类——即使你写了一个同名类，加载时委派到 Bootstrap，它只会加载 JDK 的 `String`
+2. **避免重复加载**：同一个类只被加载一次，`Class` 对象唯一
+3. **保证基础类型一致**：所有类使用同一个 `Object`、`String` 等基础类
+
+## 自定义类加载器
+
+通过继承 `ClassLoader` 并重写 `findClass()` 方法来实现自定义加载器（不要重写 `loadClass`，以保留双亲委派逻辑）：
+
+```java
+import java.io.*;
+import java.lang.reflect.*;
+import java.nio.file.*;
+
+public class FileClassLoader extends ClassLoader {
+
+    private final String classDir;
+
+    public FileClassLoader(String classDir) {
+        super(); // 父加载器为 AppClassLoader
+        this.classDir = classDir;
+    }
+
+    @Override
+    protected Class<?> findClass(String name) throws ClassNotFoundException {
+        // 将类名转换为文件路径
+        String filePath = classDir + File.separator
+            + name.replace('.', File.separatorChar) + ".class";
+
+        try {
+            byte[] classBytes = Files.readAllBytes(Paths.get(filePath));
+            // 将字节数组转换为 Class 对象
+            return defineClass(name, classBytes, 0, classBytes.length);
+        } catch (IOException e) {
+            throw new ClassNotFoundException("无法加载类: " + name, e);
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        // 从指定目录加载类
+        FileClassLoader loader = new FileClassLoader("/opt/plugins");
+        Class<?> clazz = loader.loadClass("com.example.Plugin");
+
+        // 创建实例并调用方法（通常通过接口操作）
+        Object instance = clazz.getDeclaredConstructor().newInstance();
+        Method method = clazz.getMethod("execute");
+        method.invoke(instance);
+
+        System.out.println("类加载器: " + clazz.getClassLoader());
+    }
+}
+```
+
+## 打破双亲委派模型
+
+某些场景需要打破双亲委派，由子加载器优先加载：
+
+### 场景：热部署/插件系统
+
+```java
+public class HotReloadClassLoader extends ClassLoader {
+
+    private final String classDir;
+
+    public HotReloadClassLoader(String classDir, ClassLoader parent) {
+        super(parent);
+        this.classDir = classDir;
+    }
+
+    @Override
+    public Class<?> loadClass(String name, boolean resolve)
+            throws ClassNotFoundException {
+        // 对于插件中的类，跳过父加载器，自己直接加载（打破双亲委派）
+        if (name.startsWith("com.myplugin.")) {
+            return findClass(name);
+        }
+        // 其他类（如 JDK 类）仍走双亲委派
+        return super.loadClass(name, resolve);
+    }
+
+    @Override
+    protected Class<?> findClass(String name) throws ClassNotFoundException {
+        String filePath = classDir + "/"
+            + name.replace('.', '/') + ".class";
+        try {
+            byte[] bytes = Files.readAllBytes(Paths.get(filePath));
+            return defineClass(name, bytes, 0, bytes.length);
+        } catch (IOException e) {
+            throw new ClassNotFoundException(name, e);
+        }
+    }
+}
+
+// 热部署的核心：每次重新创建类加载器实例
+public class PluginManager {
+    private HotReloadClassLoader loader;
+
+    public void reload(String pluginDir) throws Exception {
+        // 丢弃旧的加载器（及其加载的所有类），创建新的
+        loader = new HotReloadClassLoader(pluginDir, getClass().getClassLoader());
+        Class<?> pluginClass = loader.loadClass("com.myplugin.PluginImpl");
+        // 运行新版本的插件代码
+    }
+}
+```
+
+<Warning>
+  使用自定义类加载器时，由不同加载器加载的同名类是**不同的类型**，即使字节码完全相同，也无法互相强制转换（会抛出 `ClassCastException`）。通常通过**接口**进行通信——接口由共同的父加载器加载，实现类由各自的子加载器加载。
+</Warning>
+
+## Class.forName() vs ClassLoader.loadClass()
+
+```java
+public class LoadingDiff {
+    public static void main(String[] args) throws Exception {
+        // Class.forName()：加载 + 链接 + 初始化（执行静态代码块）
+        Class<?> c1 = Class.forName("com.example.MyClass");
+        // 等价于：
+        // Class<?> c1 = Class.forName("com.example.MyClass", true,
+        //     Thread.currentThread().getContextClassLoader());
+
+        // ClassLoader.loadClass()：只加载 + 链接，不初始化（不执行静态代码块）
+        ClassLoader cl = ClassLoader.getSystemClassLoader();
+        Class<?> c2 = cl.loadClass("com.example.MyClass");
+
+        // JDBC 中为什么用 Class.forName("com.mysql.jdbc.Driver")？
+        // 因为 Driver 的静态代码块会自动向 DriverManager 注册驱动：
+        // static { DriverManager.registerDriver(new Driver()); }
+        // 如果用 loadClass()，静态代码块不会执行，驱动不会注册
+    }
+}
+```
+
+## Java 9+ 模块系统对类加载的影响
+
+Java 9 引入了 **JPMS（Java Platform Module System）**，对类加载体系产生了重要影响：
+
+- **Extension ClassLoader 改名为 Platform ClassLoader**，加载 `java.*` 和 `javax.*` 平台模块
+- **模块封装**：模块中未 `exports` 的包对外不可访问，即使通过反射也受限
+- **类加载器层次不变**，但底层实现从 URL 类路径改为模块路径
+
+```java
+// Java 9+ 获取平台类加载器
+ClassLoader platformCL = ClassLoader.getPlatformClassLoader();
+System.out.println("Platform ClassLoader: " + platformCL);
+
+// 查看类所属模块
+Module module = String.class.getModule();
+System.out.println("String 所在模块: " + module.getName()); // java.base
+
+// 模块访问控制（运行时，可通过 --add-opens 绕过）
+// --add-opens java.base/java.lang=ALL-UNNAMED  开放 java.lang 给未命名模块
+```
+
+<Note>
+  在 Java 9+ 中，如果你的代码使用了反射访问 JDK 内部 API（如 `sun.misc.Unsafe`），可能会遇到 `InaccessibleObjectException`。可以通过 `--add-opens` 参数临时绕过，但长期解决方案是迁移到官方公开 API。
+</Note>
+
+## 小结
+
+| 概念 | 关键点 |
+|------|--------|
+| 类加载流程 | 加载→验证→准备→解析→初始化，只有"初始化"才执行 `<clinit>()` |
+| 双亲委派 | 先委派父加载器，保证核心类唯一且安全 |
+| 自定义类加载器 | 重写 `findClass()`（不是 `loadClass()`）即可保留双亲委派 |
+| 打破双亲委派 | 重写 `loadClass()`，适用于热部署、插件系统 |
+| Class.forName vs loadClass | 前者触发初始化，后者不触发，JDBC 驱动注册依赖前者 |
+| Java 9 模块系统 | Extension → Platform，强封装，`--add-opens` 可临时开放 |

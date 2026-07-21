@@ -1,0 +1,292 @@
+---
+title: "编写自定义 Spring Boot Starter：自动配置封装"
+sidebarTitle: "自定义 Starter"
+description: "从零实现自定义 Spring Boot Starter，包含 @ConfigurationProperties、@AutoConfiguration、条件注解及 Spring Boot 2/3 的注册方式，附完整可运行示例。"
+---
+
+Spring Boot 的核心魅力之一就是"开箱即用"——引入一个 starter 依赖，一切自动配置完毕。这背后的机制正是自动配置（Auto-Configuration）。当你的团队有公共功能需要在多个项目中复用时，把它封装成自定义 Starter 是最优雅的做法。本文将带你从零实现一个完整的自定义 Starter，涵盖命名规范、项目结构、条件注解、注册方式等所有关键环节。
+
+## 什么是 Starter
+
+一个 Starter 本质上是两件事的组合：
+
+1. **自动配置模块（autoconfigure）**：包含 `@AutoConfiguration` 类，在满足特定条件时自动向容器注册 Bean。
+2. **依赖聚合模块（starter）**：一个只有 `pom.xml` 的空模块，声明 autoconfigure 模块和其他所有必要的第三方依赖，让使用方只需引入一个坐标即可。
+
+<Note>
+Spring 官方 Starter 命名格式为 `spring-boot-starter-*`，这是官方保留的命名空间。**你的自定义 Starter 应命名为 `xxx-spring-boot-starter`**，例如 `sms-spring-boot-starter`、`oss-spring-boot-starter`。
+</Note>
+
+## 项目结构
+
+以实现一个短信服务 Starter 为例，推荐的双模块结构如下：
+
+```
+sms-spring-boot-starter/          ← 父项目（或直接是 starter 模块）
+├── sms-spring-boot-autoconfigure/ ← 自动配置模块
+│   ├── pom.xml
+│   └── src/main/java/com/example/sms/
+│       ├── SmsProperties.java
+│       ├── SmsService.java
+│       ├── SmsAutoConfiguration.java
+│       └── resources/
+│           └── META-INF/spring/
+│               └── org.springframework.boot.autoconfigure.AutoConfiguration.imports
+└── sms-spring-boot-starter/       ← Starter 聚合模块（只有 pom.xml）
+    └── pom.xml
+```
+
+<Tip>
+对于简单的内部 Starter，也可以将 autoconfigure 和 starter 合并为单模块，减少维护成本。生产级公共库建议保持双模块分离，方便使用方只引入 autoconfigure 而不捆绑 starter 的其他依赖。
+</Tip>
+
+## 第一步：创建 @ConfigurationProperties 类
+
+`@ConfigurationProperties` 用于将 `application.yml`/`application.properties` 中的配置属性绑定到 Java 对象：
+
+```java
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+@ConfigurationProperties(prefix = "sms")
+public class SmsProperties {
+
+    /** 是否启用短信服务，默认 true */
+    private boolean enabled = true;
+
+    /** 短信服务商的 API Key */
+    private String apiKey;
+
+    /** 短信服务商的 API Secret */
+    private String apiSecret;
+
+    /** 短信签名 */
+    private String signName = "【Java Notes】";
+
+    /** 发送超时时间（毫秒） */
+    private int timeoutMs = 5000;
+
+    // Getters & Setters
+    public boolean isEnabled() { return enabled; }
+    public void setEnabled(boolean enabled) { this.enabled = enabled; }
+
+    public String getApiKey() { return apiKey; }
+    public void setApiKey(String apiKey) { this.apiKey = apiKey; }
+
+    public String getApiSecret() { return apiSecret; }
+    public void setApiSecret(String apiSecret) { this.apiSecret = apiSecret; }
+
+    public String getSignName() { return signName; }
+    public void setSignName(String signName) { this.signName = signName; }
+
+    public int getTimeoutMs() { return timeoutMs; }
+    public void setTimeoutMs(int timeoutMs) { this.timeoutMs = timeoutMs; }
+}
+```
+
+## 第二步：创建服务类
+
+这是 Starter 对外提供的核心功能类：
+
+```java
+public class SmsService {
+
+    private final SmsProperties properties;
+
+    public SmsService(SmsProperties properties) {
+        this.properties = properties;
+    }
+
+    /**
+     * 发送短信
+     * @param phone   手机号
+     * @param content 短信内容
+     * @return 是否发送成功
+     */
+    public boolean send(String phone, String content) {
+        System.out.printf("[SmsService] 使用 Key=%s 向 %s 发送：%s%s%n",
+            properties.getApiKey(),
+            phone,
+            properties.getSignName(),
+            content);
+        // 实际项目中：调用第三方短信 API
+        return true;
+    }
+
+    public SmsProperties getProperties() {
+        return properties;
+    }
+}
+```
+
+## 第三步：创建 @AutoConfiguration 类
+
+`@AutoConfiguration` 是自动配置的核心，结合 `@Conditional` 系列注解控制 Bean 的创建条件：
+
+```java
+import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.annotation.Bean;
+
+@AutoConfiguration
+@ConditionalOnClass(SmsService.class)               // 类路径中存在 SmsService 才生效
+@ConditionalOnProperty(
+    prefix = "sms",
+    name = "enabled",
+    havingValue = "true",
+    matchIfMissing = true                           // 配置项缺失时也视为满足条件
+)
+@EnableConfigurationProperties(SmsProperties.class) // 激活配置属性绑定
+public class SmsAutoConfiguration {
+
+    @Bean
+    @ConditionalOnMissingBean(SmsService.class)     // 用户未自定义 Bean 时才创建
+    public SmsService smsService(SmsProperties properties) {
+        return new SmsService(properties);
+    }
+}
+```
+
+<AccordionGroup>
+  <Accordion title="常用 @Conditional 注解速查">
+    | 注解 | 条件 |
+    |------|------|
+    | `@ConditionalOnClass` | 类路径中存在指定类 |
+    | `@ConditionalOnMissingClass` | 类路径中不存在指定类 |
+    | `@ConditionalOnBean` | 容器中存在指定 Bean |
+    | `@ConditionalOnMissingBean` | 容器中不存在指定 Bean（最常用，保证用户可覆盖） |
+    | `@ConditionalOnProperty` | 配置属性满足指定值 |
+    | `@ConditionalOnWebApplication` | 当前是 Web 应用 |
+    | `@ConditionalOnNotWebApplication` | 当前不是 Web 应用 |
+    | `@ConditionalOnExpression` | SpEL 表达式为 true |
+  </Accordion>
+</AccordionGroup>
+
+## 第四步：注册自动配置类
+
+Spring Boot 必须知道你的 `@AutoConfiguration` 类存在，否则不会自动加载。
+
+**Spring Boot 3.x（推荐）**
+
+创建文件 `src/main/resources/META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports`，内容为自动配置类的全限定名（每行一个）：
+
+```text
+com.example.sms.SmsAutoConfiguration
+```
+
+**Spring Boot 2.x（兼容）**
+
+创建文件 `src/main/resources/META-INF/spring.factories`：
+
+```properties
+org.springframework.boot.autoconfigure.EnableAutoConfiguration=\
+  com.example.sms.SmsAutoConfiguration
+```
+
+<Warning>
+Spring Boot 2.7+ 开始推荐使用 `AutoConfiguration.imports` 文件，`spring.factories` 中的 `EnableAutoConfiguration` 键在 Spring Boot 3.x 中已被移除。如果需要同时支持 Boot 2 和 Boot 3，两种文件都可以保留。
+</Warning>
+
+## 第五步：Starter 模块的 pom.xml
+
+Starter 模块只需引入 autoconfigure 模块：
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0
+         http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>com.example</groupId>
+    <artifactId>sms-spring-boot-starter</artifactId>
+    <version>1.0.0</version>
+    <packaging>jar</packaging>
+
+    <dependencies>
+        <!-- 引入自动配置模块 -->
+        <dependency>
+            <groupId>com.example</groupId>
+            <artifactId>sms-spring-boot-autoconfigure</artifactId>
+            <version>1.0.0</version>
+        </dependency>
+
+        <!-- Spring Boot autoconfigure（provided，不传递给使用方） -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-autoconfigure</artifactId>
+            <scope>provided</scope>
+        </dependency>
+    </dependencies>
+</project>
+```
+
+## 第六步：在业务项目中使用
+
+**引入 Starter 依赖：**
+
+```xml
+<dependency>
+    <groupId>com.example</groupId>
+    <artifactId>sms-spring-boot-starter</artifactId>
+    <version>1.0.0</version>
+</dependency>
+```
+
+**`application.yml` 配置：**
+
+```yaml
+sms:
+  enabled: true
+  api-key: AK_XXXXXXXXXXXXXXXX
+  api-secret: SK_XXXXXXXXXXXXXXXX
+  sign-name: "【我的应用】"
+  timeout-ms: 3000
+```
+
+**直接注入使用：**
+
+```java
+@RestController
+public class NotificationController {
+
+    @Autowired
+    private SmsService smsService;
+
+    @PostMapping("/send-sms")
+    public String sendSms(@RequestParam String phone,
+                          @RequestParam String content) {
+        boolean success = smsService.send(phone, content);
+        return success ? "发送成功" : "发送失败";
+    }
+}
+```
+
+**禁用 Starter（无需删除依赖）：**
+
+```yaml
+sms:
+  enabled: false
+```
+
+由于配置了 `@ConditionalOnProperty`，当 `sms.enabled=false` 时，`SmsService` Bean 不会被创建，整个 Starter 功能自动关闭。
+
+## 最佳实践
+
+<Steps>
+  <Step title="始终使用 @ConditionalOnMissingBean">
+    让用户可以通过自定义同类型 Bean 来覆盖 Starter 的默认实现，保持扩展性。
+  </Step>
+  <Step title="提供配置元数据提示">
+    在 autoconfigure 模块的 `pom.xml` 中添加 `spring-boot-configuration-processor` 依赖，IDE 将为你的 `@ConfigurationProperties` 自动生成代码提示。
+  </Step>
+  <Step title="避免过度自动配置">
+    Starter 应只创建最必要的 Bean，将可选功能用 `@ConditionalOnProperty` 开关保护，避免引入 Starter 后产生意外的 Bean。
+  </Step>
+  <Step title="编写完整测试">
+    使用 `@SpringBootTest` + `@TestPropertySource` 验证不同配置下 Bean 的创建情况，确保条件注解逻辑正确。
+  </Step>
+</Steps>

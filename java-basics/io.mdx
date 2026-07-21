@@ -1,0 +1,357 @@
+---
+title: "Java 文件 IO：创建、读取、写入与删除文件"
+sidebarTitle: "文件 IO"
+description: "系统讲解 Java 文件操作：使用 Files、Paths、BufferedWriter 创建和写入文件，Files.readAllLines、Files.readString 读取文件，以及追加内容、删除文件的完整代码示例。"
+---
+
+文件读写是几乎所有应用程序都需要的基础能力。Java 从 JDK 7 起引入了 `java.nio.file` 包，提供了现代化的 `Files` 和 `Path` API，极大简化了文件操作代码。与旧的 `java.io.File` 相比，NIO.2 的 API 更加直观、功能更强大，并且能抛出更具体的异常信息。本文将带你掌握 Java 中创建、写入、追加、读取和删除文件的各种常用方法，覆盖从 JDK 7 到 JDK 11 的实用 API。
+
+---
+
+## Path 与 Paths — 文件路径
+
+在使用 `Files` 操作文件之前，你需要先构建一个 `Path` 对象来表示文件路径。
+
+```java
+import java.nio.file.Path;
+import java.nio.file.Paths;
+
+public class PathDemo {
+    public static void main(String[] args) {
+        // 使用 Paths.get() 构建路径（JDK 7+）
+        Path path1 = Paths.get("/home/user/data/test.txt");      // Linux/macOS
+        Path path2 = Paths.get("C:\\Users\\user\\data\\test.txt"); // Windows
+
+        // 路径可以分段传入，自动拼接
+        Path path3 = Paths.get("/home", "user", "data", "test.txt");
+
+        // JDK 11+ 推荐使用 Path.of()（与 Paths.get 等价）
+        Path path4 = Path.of("/home/user/data/test.txt");
+
+        System.out.println(path1.getFileName()); // test.txt
+        System.out.println(path1.getParent());   // /home/user/data
+        System.out.println(path1.isAbsolute());  // true
+
+        // 检查文件是否存在
+        System.out.println(java.nio.file.Files.exists(path1));      // true/false
+        System.out.println(java.nio.file.Files.isDirectory(path1)); // true/false
+        System.out.println(java.nio.file.Files.isRegularFile(path1));// true/false
+    }
+}
+```
+
+---
+
+## 创建文件与目录
+
+```java
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+
+public class FileCreateDemo {
+    public static void main(String[] args) throws IOException {
+        // 创建单个文件（父目录必须存在）
+        Path filePath = Paths.get("/tmp/wdbyte/hello.txt");
+        if (!Files.exists(filePath)) {
+            Files.createFile(filePath);
+            System.out.println("文件创建成功：" + filePath);
+        }
+
+        // 创建目录
+        Path dirPath = Paths.get("/tmp/wdbyte/subdir");
+        Files.createDirectories(dirPath); // 递归创建，父目录不存在也可以
+        System.out.println("目录创建成功：" + dirPath);
+
+        // 创建临时文件（测试时很有用）
+        Path tempFile = Files.createTempFile("wdbyte-", ".tmp");
+        System.out.println("临时文件：" + tempFile);
+    }
+}
+```
+
+---
+
+## 写入文件
+
+<Tabs>
+  <Tab title="Files.write（JDK 7）">
+    ```java
+    import java.io.IOException;
+    import java.nio.charset.StandardCharsets;
+    import java.nio.file.Files;
+    import java.nio.file.Paths;
+    import java.util.List;
+
+    public class FileWriteDemo {
+        public static void main(String[] args) throws IOException {
+            Path path = Paths.get("/tmp/wdbyte/output.txt");
+
+            // 写入字节数组（会覆盖已有内容）
+            String content = "Hello, Java Notes!\n来自 wdbyte.com";
+            Files.write(path, content.getBytes(StandardCharsets.UTF_8));
+            System.out.println("写入完成");
+
+            // 写入 List<String>，每个元素作为一行
+            List<String> lines = List.of("第一行", "第二行", "第三行");
+            Files.write(path, lines, StandardCharsets.UTF_8);
+            System.out.println("多行写入完成");
+        }
+    }
+    ```
+  </Tab>
+  <Tab title="Files.writeString（JDK 11）">
+    ```java
+    import java.io.IOException;
+    import java.nio.file.Files;
+    import java.nio.file.Path;
+
+    public class FileWriteStringDemo {
+        public static void main(String[] args) throws IOException {
+            Path path = Path.of("/tmp/wdbyte/output.txt");
+
+            // JDK 11 新增，直接写入字符串，默认 UTF-8 编码
+            Files.writeString(path, "Hello, Java 11!\n更简洁的文件写入 API");
+            System.out.println("writeString 写入完成");
+        }
+    }
+    ```
+  </Tab>
+  <Tab title="BufferedWriter">
+    ```java
+    import java.io.BufferedWriter;
+    import java.io.FileWriter;
+    import java.io.IOException;
+    import java.nio.file.Files;
+    import java.nio.file.Paths;
+
+    public class BufferedWriterDemo {
+        public static void main(String[] args) throws IOException {
+            // 方式一：FileWriter + BufferedWriter（经典写法）
+            String filePath = "/tmp/wdbyte/buffered.txt";
+            try (FileWriter fw = new FileWriter(filePath);
+                 BufferedWriter bw = new BufferedWriter(fw)) {
+                bw.write("第一行内容");
+                bw.newLine();              // 写入平台无关的换行符
+                bw.write("第二行内容");
+                bw.newLine();
+            } // try-with-resources 自动关闭流
+
+            // 方式二：Files.newBufferedWriter（NIO 写法，推荐）
+            try (BufferedWriter bw = Files.newBufferedWriter(
+                    Paths.get("/tmp/wdbyte/nio-buffered.txt"))) {
+                bw.write("NIO BufferedWriter 第一行");
+                bw.newLine();
+                bw.write("NIO BufferedWriter 第二行");
+            }
+            System.out.println("BufferedWriter 写入完成");
+        }
+    }
+    ```
+  </Tab>
+</Tabs>
+
+---
+
+## 追加内容到文件
+
+```java
+import java.io.BufferedWriter;
+import java.io.FileWriter;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
+import java.util.List;
+
+public class FileAppendDemo {
+    public static void main(String[] args) throws IOException {
+        Path path = Paths.get("/tmp/wdbyte/append.txt");
+
+        // 方式一：Files.write + APPEND 选项（JDK 7+）
+        String line = "追加的一行内容" + System.lineSeparator();
+        Files.write(path, line.getBytes(StandardCharsets.UTF_8),
+                    StandardOpenOption.CREATE,
+                    StandardOpenOption.APPEND);
+
+        // 方式二：追加多行内容
+        List<String> lines = List.of("追加行1", "追加行2", "追加行3");
+        Files.write(path, lines, StandardCharsets.UTF_8,
+                    StandardOpenOption.CREATE,
+                    StandardOpenOption.APPEND);
+
+        // 方式三：FileWriter 追加模式（第二个参数 true 表示追加）
+        try (FileWriter fw = new FileWriter("/tmp/wdbyte/append.txt", true);
+             BufferedWriter bw = new BufferedWriter(fw)) {
+            bw.write("FileWriter 追加的内容");
+            bw.newLine();
+        }
+
+        // 方式四：Files.writeString + APPEND（JDK 11+）
+        Files.writeString(path, "\nJava 11 追加内容",
+                          StandardOpenOption.CREATE,
+                          StandardOpenOption.APPEND);
+
+        System.out.println("追加完成");
+    }
+}
+```
+
+<Note>
+  使用 `StandardOpenOption.CREATE` + `StandardOpenOption.APPEND` 时：如果文件不存在，会自动创建；如果文件已存在，会在末尾追加而不覆盖原内容。
+</Note>
+
+---
+
+## 读取文件
+
+<Tabs>
+  <Tab title="按行读取（JDK 8）">
+    ```java
+    import java.io.IOException;
+    import java.nio.charset.StandardCharsets;
+    import java.nio.file.Files;
+    import java.nio.file.Path;
+    import java.nio.file.Paths;
+    import java.util.List;
+
+    public class FileReadLinesDemo {
+        public static void main(String[] args) throws IOException {
+            Path path = Paths.get("/tmp/wdbyte/output.txt");
+
+            // 读取所有行到 List<String>（适合小文件）
+            List<String> lines = Files.readAllLines(path, StandardCharsets.UTF_8);
+            for (String line : lines) {
+                System.out.println(line);
+            }
+
+            // 使用 Stream 惰性读取（适合大文件，内存友好）
+            try (java.util.stream.Stream<String> stream = Files.lines(path)) {
+                stream
+                    .filter(l -> !l.isEmpty())       // 过滤空行
+                    .map(String::trim)               // 去除首尾空格
+                    .forEach(System.out::println);
+            }
+        }
+    }
+    ```
+  </Tab>
+  <Tab title="读取全部内容（JDK 11）">
+    ```java
+    import java.io.IOException;
+    import java.nio.charset.StandardCharsets;
+    import java.nio.file.Files;
+    import java.nio.file.Path;
+
+    public class FileReadStringDemo {
+        public static void main(String[] args) throws IOException {
+            Path path = Path.of("/tmp/wdbyte/output.txt");
+
+            // JDK 11 新增，一行代码读取整个文件为 String（文件须小于 2GB）
+            String content = Files.readString(path, StandardCharsets.UTF_8);
+            System.out.println(content);
+
+            // 读取所有字节（JDK 7+）
+            byte[] bytes = Files.readAllBytes(path);
+            String text = new String(bytes, StandardCharsets.UTF_8);
+            System.out.println(text);
+        }
+    }
+    ```
+  </Tab>
+  <Tab title="BufferedReader">
+    ```java
+    import java.io.BufferedReader;
+    import java.io.IOException;
+    import java.nio.charset.StandardCharsets;
+    import java.nio.file.Files;
+    import java.nio.file.Paths;
+
+    public class BufferedReaderDemo {
+        public static void main(String[] args) throws IOException {
+            // Files.newBufferedReader（推荐，NIO 风格）
+            try (BufferedReader br = Files.newBufferedReader(
+                    Paths.get("/tmp/wdbyte/output.txt"), StandardCharsets.UTF_8)) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    System.out.println(line);
+                }
+            }
+        }
+    }
+    ```
+  </Tab>
+</Tabs>
+
+<Warning>
+  `Files.readAllLines()` 和 `Files.readString()` 会将**整个文件内容加载到内存**中，不适合读取大文件。对于大文件（如 GB 级别的日志文件），应使用 `Files.lines()` 的 Stream 方式，它按需惰性加载每一行。
+</Warning>
+
+---
+
+## 删除文件
+
+```java
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+
+public class FileDeleteDemo {
+    public static void main(String[] args) {
+        // 方式一：Files.delete（JDK 7+）
+        // 文件不存在时抛出 NoSuchFileException
+        Path path = Paths.get("/tmp/wdbyte/test.txt");
+        try {
+            Files.delete(path);
+            System.out.println("文件删除成功");
+        } catch (IOException e) {
+            System.out.println("删除失败：" + e.getMessage());
+        }
+
+        // 方式二：Files.deleteIfExists（JDK 7+）
+        // 文件不存在时不抛异常，返回 false
+        try {
+            boolean deleted = Files.deleteIfExists(path);
+            if (deleted) {
+                System.out.println("文件已删除");
+            } else {
+                System.out.println("文件不存在，无需删除");
+            }
+        } catch (IOException e) {
+            System.out.println("删除时发生 IO 错误：" + e.getMessage());
+        }
+
+        // 方式三：传统 File.delete()（不抛异常，返回布尔值）
+        File file = new File("/tmp/wdbyte/old.txt");
+        if (file.delete()) {
+            System.out.println("文件删除成功");
+        } else {
+            System.out.println("文件删除失败（文件不存在或权限不足）");
+        }
+    }
+}
+```
+
+---
+
+## 文件操作方法对比
+
+| 操作 | 推荐方法 | JDK 版本 | 说明 |
+|------|---------|---------|------|
+| 写入字符串 | `Files.writeString()` | 11+ | 最简洁 |
+| 写入字节/行 | `Files.write()` | 7+ | 灵活，支持 OpenOption |
+| 缓冲写入 | `Files.newBufferedWriter()` | 7+ | 适合逐行写入大量数据 |
+| 追加内容 | `Files.write()` + `APPEND` | 7+ | 配合 `StandardOpenOption` |
+| 读取全部 | `Files.readString()` | 11+ | 小文件推荐 |
+| 读取所有行 | `Files.readAllLines()` | 7+ | 小文件按行读取 |
+| 惰性流式读取 | `Files.lines()` | 8+ | 大文件推荐，节省内存 |
+| 删除文件 | `Files.deleteIfExists()` | 7+ | 安全，不存在不报错 |
+
+<Tip>
+  所有涉及文件 IO 的操作都可能抛出 `IOException`（受检异常），你必须使用 `try-catch` 处理或在方法签名中 `throws IOException`。推荐使用 **try-with-resources** 语法自动关闭流，避免资源泄漏。
+</Tip>

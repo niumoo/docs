@@ -1,0 +1,353 @@
+---
+title: "JMH 基准测试：如何科学测量 Java 代码性能"
+sidebarTitle: "JMH"
+description: "深入讲解 JMH 基准测试框架的核心注解、使用方法与最佳实践，通过完整示例科学测量 Java 代码真实性能。"
+---
+
+你是否曾经在本地用 `System.currentTimeMillis()` 前后打点的方式来"测量"代码性能？这种方式看似直观，但在 JVM 面前几乎毫无意义——JIT 编译器的预热、死代码消除、CPU 缓存效应等因素会让测试结果严重失真。**JMH（Java Microbenchmark Harness）** 是 OpenJDK 官方出品的微基准测试框架，由 JVM 性能工程师亲自设计，专门用来解决这些问题。
+
+## 为什么朴素的性能测试不可靠
+
+在理解 JMH 之前，先看看"手工计时"的陷阱：
+
+```java
+// ❌ 这种测试方式存在严重误差
+public static void main(String[] args) {
+    long start = System.currentTimeMillis();
+    for (int i = 0; i < 1_000_000; i++) {
+        String s = "hello" + i; // 被 JIT 死代码消除！
+    }
+    long end = System.currentTimeMillis();
+    System.out.println("耗时: " + (end - start) + "ms"); // 结果接近 0ms，完全失真
+}
+```
+
+主要问题有三：
+
+| 问题 | 说明 |
+|------|------|
+| **JIT 预热未完成** | JVM 冷启动时解释执行，热点方法触发 JIT 编译后性能大幅提升，初期数据不反映稳定态 |
+| **死代码消除（DCE）** | JIT 检测到计算结果从未被使用，会直接删除这段代码，导致测量时间趋近于 0 |
+| **测量精度不足** | `System.currentTimeMillis()` 精度约为 10ms，远不够纳秒级微基准测试 |
+| **GC 干扰** | GC 暂停随机发生，会污染测量结果 |
+
+JMH 通过多次 Warmup（预热）、多次 Measurement（正式测量）、Fork 独立 JVM 进程以及 `Blackhole` 防止死代码消除，系统性地解决了以上问题。
+
+## 添加 JMH 依赖
+
+在 `pom.xml` 中添加如下依赖和打包插件：
+
+```xml
+<dependencies>
+    <!-- JMH 核心库 -->
+    <dependency>
+        <groupId>org.openjdk.jmh</groupId>
+        <artifactId>jmh-core</artifactId>
+        <version>1.37</version>
+    </dependency>
+    <!-- 注解处理器（编译期生成 benchmark runner 代码） -->
+    <dependency>
+        <groupId>org.openjdk.jmh</groupId>
+        <artifactId>jmh-generator-annprocess</artifactId>
+        <version>1.37</version>
+        <scope>provided</scope>
+    </dependency>
+</dependencies>
+
+<build>
+    <plugins>
+        <!-- 打包为可执行 fat jar -->
+        <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-shade-plugin</artifactId>
+            <version>3.5.1</version>
+            <executions>
+                <execution>
+                    <phase>package</phase>
+                    <goals><goal>shade</goal></goals>
+                    <configuration>
+                        <finalName>benchmarks</finalName>
+                        <transformers>
+                            <transformer implementation=
+                                "org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
+                                <mainClass>org.openjdk.jmh.Main</mainClass>
+                            </transformer>
+                        </transformers>
+                    </configuration>
+                </execution>
+            </executions>
+        </plugin>
+    </plugins>
+</build>
+```
+
+## 核心注解详解
+
+### `@Benchmark`
+
+标记一个方法为基准测试方法。JMH 会为每个被标记的方法生成独立的测试逻辑。
+
+```java
+@Benchmark
+public String myBenchmark() {
+    return "hello" + 42;
+}
+```
+
+### `@BenchmarkMode`
+
+指定测试模式。可以通过 `{Mode.Throughput, Mode.AverageTime}` 同时指定多个模式。
+
+| 模式 | 说明 |
+|------|------|
+| `Mode.Throughput` | 单位时间内的操作次数（ops/s），越高越好 |
+| `Mode.AverageTime` | 每次操作的平均时间，越小越好 |
+| `Mode.SampleTime` | 采样每次操作的耗时分布，可查看 P99 等分位数 |
+| `Mode.SingleShotTime` | 不经过预热，仅执行一次，测量冷启动开销 |
+| `Mode.All` | 同时运行上述所有模式 |
+
+### `@Warmup` 与 `@Measurement`
+
+```java
+@Warmup(iterations = 3, time = 3, timeUnit = TimeUnit.SECONDS)
+// iterations：预热迭代次数；time：每次迭代持续时间（默认 1 秒）
+
+@Measurement(iterations = 5, time = 3, timeUnit = TimeUnit.SECONDS)
+// 正式测量 5 次，每次持续 3 秒，取平均值
+```
+
+### `@Fork`
+
+每个 Fork 会启动一个全新的 JVM 进程来运行基准测试，消除进程间的 JIT 状态污染：
+
+```java
+@Fork(value = 2, jvmArgs = {"-Xms512m", "-Xmx512m"})
+// 启动 2 个独立 JVM 进程，每个进程使用 512m 堆
+```
+
+### `@State`
+
+标记一个类为测试状态持有者，用于存储初始化数据。`Scope` 控制共享范围：
+
+| Scope | 说明 |
+|-------|------|
+| `Scope.Thread` | 每个测试线程拥有独立的 State 实例（默认，最常用） |
+| `Scope.Benchmark` | 所有测试线程共享同一个 State 实例（测试并发场景） |
+| `Scope.Group` | 同一线程组内共享 State |
+
+### `@OutputTimeUnit`
+
+指定输出结果的时间单位，如 `TimeUnit.MICROSECONDS`、`TimeUnit.MILLISECONDS`。
+
+### `@Param`
+
+参数化测试，JMH 会对每个参数值分别运行一次基准测试：
+
+```java
+@Param({"100", "1000", "10000"})
+private int size;
+```
+
+## 完整示例：String 拼接 vs StringBuilder
+
+下面是一个来自 [wdbyte.com](https://www.wdbyte.com) 实践的完整 JMH 示例，测试字符串拼接的不同方式：
+
+```java
+package com.wdbyte.benchmark;
+
+import org.openjdk.jmh.annotations.*;
+import org.openjdk.jmh.infra.Blackhole;
+import org.openjdk.jmh.runner.Runner;
+import org.openjdk.jmh.runner.RunnerException;
+import org.openjdk.jmh.runner.options.Options;
+import org.openjdk.jmh.runner.options.OptionsBuilder;
+
+import java.util.concurrent.TimeUnit;
+
+@BenchmarkMode(Mode.AverageTime)
+@OutputTimeUnit(TimeUnit.MICROSECONDS)
+@State(Scope.Thread)
+@Warmup(iterations = 3, time = 3)
+@Measurement(iterations = 5, time = 3)
+@Fork(2)
+public class StringConcatBenchmark {
+
+    @Param({"100", "1000", "10000"})
+    private int size;
+
+    // ---- 测试方法 ----
+
+    /** 使用 + 运算符拼接（每次产生新对象） */
+    @Benchmark
+    public void plusConcat(Blackhole bh) {
+        String result = "";
+        for (int i = 0; i < size; i++) {
+            result += i;
+        }
+        bh.consume(result); // 将结果"消费"，防止 JIT 死代码消除
+    }
+
+    /** 使用 StringBuilder 拼接 */
+    @Benchmark
+    public void stringBuilderConcat(Blackhole bh) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < size; i++) {
+            sb.append(i);
+        }
+        bh.consume(sb.toString());
+    }
+
+    /** 使用预分配容量的 StringBuilder */
+    @Benchmark
+    public void stringBuilderWithCapacity(Blackhole bh) {
+        // 预估最终长度，避免内部数组扩容
+        StringBuilder sb = new StringBuilder(size * 4);
+        for (int i = 0; i < size; i++) {
+            sb.append(i);
+        }
+        bh.consume(sb.toString());
+    }
+
+    /** 程序入口：也可以直接 java -jar 运行 */
+    public static void main(String[] args) throws RunnerException {
+        Options opts = new OptionsBuilder()
+            .include(StringConcatBenchmark.class.getSimpleName())
+            .build();
+        new Runner(opts).run();
+    }
+}
+```
+
+## 运行 JMH 测试
+
+**方式一：Maven 打包后运行（推荐，结果最准确）**
+
+```bash
+# 打包
+mvn clean package -DskipTests
+
+# 运行所有基准测试
+java -jar target/benchmarks.jar
+
+# 只运行包含特定类名的测试（支持正则）
+java -jar target/benchmarks.jar StringConcatBenchmark
+
+# 快速测试（减少迭代次数）
+java -jar target/benchmarks.jar -wi 1 -i 2 -f 1
+```
+
+**方式二：在 IDE 中通过 `main()` 方法运行**
+
+这种方式不如打包运行准确（同进程内运行），但调试方便。
+
+## 解读 JMH 输出
+
+```
+Benchmark                                   (size)  Mode  Cnt     Score      Error  Units
+StringConcatBenchmark.plusConcat               100  avgt   10     5.123 ±    0.231  us/op
+StringConcatBenchmark.plusConcat              1000  avgt   10   523.456 ±   12.345  us/op
+StringConcatBenchmark.plusConcat             10000  avgt   10 52345.678 ±  987.654  us/op
+StringConcatBenchmark.stringBuilderConcat      100  avgt   10     0.456 ±    0.023  us/op
+StringConcatBenchmark.stringBuilderConcat     1000  avgt   10     4.567 ±    0.089  us/op
+StringConcatBenchmark.stringBuilderConcat    10000  avgt   10    45.678 ±    1.234  us/op
+StringConcatBenchmark.stringBuilderWithCapacity 100 avgt  10     0.389 ±    0.018  us/op
+```
+
+各字段含义：
+
+| 字段 | 说明 |
+|------|------|
+| `Benchmark` | 测试方法全名 |
+| `(size)` | `@Param` 参数值 |
+| `Mode` | 测试模式（avgt = AverageTime） |
+| `Cnt` | 总采样次数（iterations × forks） |
+| `Score` | 测试得分（此处为平均耗时，单位 μs/op） |
+| `Error` | 置信区间误差（±），误差应远小于 Score |
+| `Units` | 结果单位（us/op = 微秒/次操作） |
+
+从上面的结果可以看出，`size=10000` 时，`+` 拼接比 `StringBuilder` 慢约 **1147 倍**。
+
+## 最佳实践
+
+<AccordionGroup>
+  <Accordion title="使用 Blackhole 防止死代码消除">
+    JIT 编译器非常聪明，如果它发现某个计算结果从未被使用，会直接跳过这段代码。`Blackhole.consume()` 能"欺骗" JIT，让它认为结果被消费了。
+
+    ```java
+    @Benchmark
+    public void withBlackhole(Blackhole bh) {
+        int result = compute();
+        bh.consume(result); // ✅ 防止 DCE
+    }
+
+    // 也可以直接 return（JMH 会隐式消费返回值）
+    @Benchmark
+    public int withReturn() {
+        return compute(); // ✅ 等价方式
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="用 @State 管理测试数据，不要在 @Benchmark 中初始化">
+    ```java
+    @State(Scope.Thread)
+    public static class MyState {
+        List<String> data;
+
+        @Setup(Level.Trial)   // Trial：整个测试套件运行一次
+        public void setup() {
+            data = new ArrayList<>(10_000);
+            for (int i = 0; i < 10_000; i++) {
+                data.add("item-" + i);
+            }
+        }
+
+        @TearDown(Level.Trial)
+        public void teardown() {
+            data.clear();
+        }
+    }
+
+    @Benchmark
+    public void myTest(MyState state, Blackhole bh) {
+        // state.data 已经在 @Setup 中初始化好，不影响测量
+        for (String s : state.data) {
+            bh.consume(s.length());
+        }
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="Fork ≥ 2，避免 JVM 状态污染">
+    不同运行顺序下，JIT 编译的代码路径可能不同，导致测试结果有偏差。设置 `@Fork(2)` 或更高，通过多进程取平均值来降低偶然性。
+  </Accordion>
+
+  <Accordion title="关注误差范围（Error），误差过大说明测试不稳定">
+    如果 `Error` 超过 `Score` 的 10%，说明测试环境不稳定（可能 GC 频繁、系统负载高）。应在专用机器上运行，关闭无关进程，或增加 `iterations`。
+  </Accordion>
+
+  <Accordion title="使用 @Param 做参数化测试，覆盖不同数据规模">
+    性能表现往往与数据规模强相关。通过 `@Param` 测试多个规模，更能反映真实场景。
+
+    ```java
+    @Param({"10", "100", "1000", "10000", "100000"})
+    private int n;
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## 常用 JMH 命令行选项
+
+```bash
+java -jar benchmarks.jar \
+  -bm thrpt \          # 测试模式：thrpt=吞吐量，avgt=平均时间
+  -wi 5 \              # 预热迭代次数
+  -i 10 \              # 正式测量次数
+  -f 3 \               # Fork 进程数
+  -tu ms \             # 输出时间单位：ns/us/ms/s
+  -rf json \           # 输出格式：text/csv/json/scsv
+  -rff results.json \  # 输出文件路径
+  ".*StringConcat.*"   # 测试类名过滤正则
+```
+
+JMH 是 Java 性能工程的基石工具，掌握它能让你的性能优化工作从"感觉"走向"数据"。

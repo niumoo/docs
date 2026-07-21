@@ -1,0 +1,761 @@
+---
+title: "Java 8 新特性：Lambda、Stream 与函数接口详解"
+sidebarTitle: "Java 8"
+description: "全面讲解 Java 8 的核心新特性，包括 Lambda 表达式、七大函数接口、Stream 流 API、Optional 空值处理以及全新的日期时间 API。"
+---
+
+Java 8 是 Java 历史上最具里程碑意义的版本之一。它引入了函数式编程范式，让你能够用更简洁、更具表达力的方式编写代码。无论是 Lambda 表达式带来的匿名函数写法，还是 Stream API 对集合数据的流水线处理，亦或是 Optional 对空指针的优雅规避，都深刻改变了 Java 开发者的日常编码习惯。掌握 Java 8 新特性是每位现代 Java 开发者的必备技能。
+
+## Lambda 表达式
+
+Lambda 表达式让你可以将一段代码作为参数传递，实现行为参数化。它的本质是**函数式接口的匿名实现**。
+
+### 基本语法
+
+```
+(参数列表) -> 表达式
+(参数列表) -> { 语句块; }
+```
+
+<CodeGroup>
+
+```java 无参数
+// 无参数，直接返回表达式
+Runnable r = () -> System.out.println("Hello, Lambda!");
+r.run();
+```
+
+```java 单参数
+// 单个参数，可以省略括号
+Consumer<String> print = s -> System.out.println(s);
+print.accept("www.wdbyte.com");
+```
+
+```java 多参数
+// 多个参数，需要括号
+Comparator<Integer> cmp = (a, b) -> a - b;
+System.out.println(cmp.compare(3, 5)); // 输出: -2
+```
+
+```java 语句块
+// 语句块写法，需要 return
+Function<String, Integer> toLen = str -> {
+    String trimmed = str.trim();
+    return trimmed.length();
+};
+System.out.println(toLen.apply("  hello  ")); // 输出: 5
+```
+
+</CodeGroup>
+
+### 方法引用
+
+方法引用是 Lambda 的简化写法，用 `::` 来指向已有方法：
+
+```java
+// 静态方法引用
+Function<String, Integer> parseInt = Integer::parseInt;
+
+// 实例方法引用（任意实例）
+Function<String, String> toUpper = String::toUpperCase;
+
+// 实例方法引用（特定实例）
+String prefix = "Java: ";
+Function<String, String> addPrefix = prefix::concat;
+
+// 构造方法引用
+Supplier<StringBuilder> sbFactory = StringBuilder::new;
+```
+
+---
+
+## 函数接口
+
+`java.util.function` 包内置了常用的函数接口，你可以用 Lambda 直接实现它们。
+
+<Tabs>
+  <Tab title="Function&lt;T,R&gt;">
+    `Function<T, R>` 接受一个 `T` 类型参数，返回 `R` 类型结果，核心方法是 `apply()`。还支持 `andThen()` 和 `compose()` 进行链式调用。
+
+    ```java
+    import java.util.function.Function;
+
+    public class FunctionDemo {
+        public static void main(String[] args) {
+            // 将字符串转换为大写
+            Function<String, String> toUpperCase = str -> str.toUpperCase();
+            System.out.println(toUpperCase.apply("wdbyte.com")); // WDBYTE.COM
+
+            // 计算字符串长度
+            Function<String, Integer> length = String::length;
+            System.out.println(length.apply("Java 8")); // 6
+
+            // andThen：先执行 toUpperCase，再执行 length
+            Function<String, Integer> upperThenLength = toUpperCase.andThen(length);
+            System.out.println(upperThenLength.apply("hello")); // 5
+
+            // compose：先执行 length，再把结果传给另一个函数
+            Function<Integer, String> intToStr = i -> "长度是: " + i;
+            Function<String, String> composed = intToStr.compose(length);
+            System.out.println(composed.apply("wdbyte")); // 长度是: 6
+        }
+    }
+    ```
+  </Tab>
+  <Tab title="Predicate&lt;T&gt;">
+    `Predicate<T>` 接受一个参数并返回 `boolean`，核心方法是 `test()`。支持 `and()`、`or()`、`negate()` 逻辑组合。
+
+    ```java
+    import java.util.Arrays;
+    import java.util.List;
+    import java.util.function.Predicate;
+    import java.util.stream.Collectors;
+
+    public class PredicateDemo {
+        public static void main(String[] args) {
+            // 判断字符串是否为空
+            Predicate<String> isEmpty = String::isEmpty;
+            System.out.println(isEmpty.test(""));          // true
+            System.out.println(isEmpty.test("wdbyte.com")); // false
+
+            // 判断数字是否大于 10
+            Predicate<Integer> greaterThan10 = n -> n > 10;
+            // 判断数字是否是偶数
+            Predicate<Integer> isEven = n -> n % 2 == 0;
+
+            // and：大于10 且 是偶数
+            Predicate<Integer> greaterAndEven = greaterThan10.and(isEven);
+            // or：大于10 或 是偶数
+            Predicate<Integer> greaterOrEven = greaterThan10.or(isEven);
+            // negate：取反
+            Predicate<Integer> notGreater = greaterThan10.negate();
+
+            List<Integer> numbers = Arrays.asList(4, 7, 12, 15, 18, 3);
+            // 筛选大于10的偶数
+            List<Integer> result = numbers.stream()
+                    .filter(greaterAndEven)
+                    .collect(Collectors.toList());
+            System.out.println(result); // [12, 18]
+        }
+    }
+    ```
+  </Tab>
+  <Tab title="Supplier&lt;T&gt;">
+    `Supplier<T>` 不接受参数，只负责**提供**一个 `T` 类型的值，核心方法是 `get()`。常用于延迟求值和工厂方法场景。
+
+    ```java
+    import java.time.LocalDateTime;
+    import java.util.Random;
+    import java.util.UUID;
+    import java.util.function.Supplier;
+
+    public class SupplierDemo {
+        public static void main(String[] args) {
+            // 提供随机整数
+            Supplier<Integer> randomInt = () -> new Random().nextInt(100);
+            System.out.println(randomInt.get()); // 每次调用生成不同随机数
+            System.out.println(randomInt.get());
+
+            // 提供当前时间
+            Supplier<LocalDateTime> now = LocalDateTime::now;
+            System.out.println(now.get()); // 2024-01-01T10:00:00.000
+
+            // 提供 UUID
+            Supplier<String> uuid = () -> UUID.randomUUID().toString();
+            System.out.println(uuid.get());
+
+            // 工厂方法：延迟创建对象
+            Supplier<StringBuilder> sbFactory = StringBuilder::new;
+            StringBuilder sb = sbFactory.get();
+            sb.append("Hello").append(", Java 8!");
+            System.out.println(sb.toString()); // Hello, Java 8!
+        }
+    }
+    ```
+  </Tab>
+  <Tab title="Consumer&lt;T&gt;">
+    `Consumer<T>` 接受一个参数，**消费**它但不返回结果（返回 `void`），核心方法是 `accept()`。支持 `andThen()` 链式执行多个消费动作。
+
+    ```java
+    import java.util.Arrays;
+    import java.util.List;
+    import java.util.function.Consumer;
+
+    public class ConsumerDemo {
+        public static void main(String[] args) {
+            // 打印字符串长度
+            Consumer<String> printLength = s -> System.out.println("长度: " + s.length());
+            printLength.accept("www.wdbyte.com"); // 长度: 14
+
+            // 打印字符串本身
+            Consumer<String> printValue = System.out::println;
+            printValue.accept("www.wdbyte.com"); // www.wdbyte.com
+
+            // andThen：先打印长度，再打印值
+            Consumer<String> combined = printLength.andThen(printValue);
+            combined.accept("Java 8"); // 长度: 6  \n  Java 8
+
+            // 在集合 forEach 中使用 Consumer
+            List<String> names = Arrays.asList("Alice", "Bob", "Charlie");
+            names.forEach(name -> System.out.println("Hello, " + name + "!"));
+        }
+    }
+    ```
+  </Tab>
+  <Tab title="BiFunction&lt;T,U,R&gt;">
+    `BiFunction<T, U, R>` 接受**两个**参数，返回一个结果，核心方法是 `apply(T t, U u)`。
+
+    ```java
+    import java.util.function.BiFunction;
+
+    public class BiFunctionDemo {
+        public static void main(String[] args) {
+            // 计算两个字符串的长度之和
+            BiFunction<String, String, Integer> totalLength =
+                    (s1, s2) -> s1.length() + s2.length();
+            System.out.println(totalLength.apply("Java", "www.wdbyte.com")); // 18
+
+            // 计算 x 的 y 次方
+            BiFunction<Integer, Integer, Double> power =
+                    (base, exp) -> Math.pow(base, exp);
+            System.out.println(power.apply(2, 10)); // 1024.0
+
+            // 字符串拼接
+            BiFunction<String, Integer, String> repeat =
+                    (str, times) -> str.repeat(times);
+            System.out.println(repeat.apply("Java! ", 3)); // Java! Java! Java!
+        }
+    }
+    ```
+  </Tab>
+  <Tab title="UnaryOperator&lt;T&gt;">
+    `UnaryOperator<T>` 是 `Function<T, T>` 的特化版本——输入和输出类型**相同**，适合原地转换场景。
+
+    ```java
+    import java.util.Arrays;
+    import java.util.List;
+    import java.util.function.UnaryOperator;
+
+    public class UnaryOperatorDemo {
+        public static void main(String[] args) {
+            // 字符串转大写（输入和输出都是 String）
+            UnaryOperator<String> toUpper = String::toUpperCase;
+            System.out.println(toUpper.apply("wdbyte.com")); // WDBYTE.COM
+
+            // 数字乘以 2
+            UnaryOperator<Integer> doubleIt = n -> n * 2;
+            System.out.println(doubleIt.apply(21)); // 42
+
+            // 在 List.replaceAll 中使用
+            List<String> words = Arrays.asList("java", "stream", "lambda");
+            // 注意：Arrays.asList 返回固定大小但可修改的列表
+            words.replaceAll(UnaryOperator.identity()); // 不变
+            words.replaceAll(String::toUpperCase);
+            System.out.println(words); // [JAVA, STREAM, LAMBDA]
+        }
+    }
+    ```
+  </Tab>
+  <Tab title="BiPredicate&lt;T,U&gt;">
+    `BiPredicate<T, U>` 接受**两个**参数，返回 `boolean`，用于对两个参数做联合判断，核心方法是 `test(T t, U u)`。
+
+    ```java
+    import java.util.function.BiPredicate;
+
+    public class BiPredicateDemo {
+        public static void main(String[] args) {
+            // 判断字符串的长度是否等于指定值
+            BiPredicate<String, Integer> lengthEquals =
+                    (str, len) -> str.length() == len;
+            System.out.println(lengthEquals.test("Java", 3));           // false
+            System.out.println(lengthEquals.test("Java", 4));           // true
+            System.out.println(lengthEquals.test("www.wdbyte.com", 14)); // true
+
+            // 判断两个字符串是否忽略大小写相等
+            BiPredicate<String, String> equalsIgnoreCase =
+                    (a, b) -> a.equalsIgnoreCase(b);
+            System.out.println(equalsIgnoreCase.test("Java", "JAVA")); // true
+            System.out.println(equalsIgnoreCase.test("Java", "Python")); // false
+
+            // and / or 组合
+            BiPredicate<String, Integer> longerThan = (s, n) -> s.length() > n;
+            BiPredicate<String, Integer> startsWithJ = (s, n) -> s.startsWith("J");
+            BiPredicate<String, Integer> combined = longerThan.and(startsWithJ);
+            System.out.println(combined.test("Java8", 3)); // true
+        }
+    }
+    ```
+  </Tab>
+</Tabs>
+
+---
+
+## Stream API
+
+Stream（流）提供了一种对集合数据进行**声明式、链式、可并行**处理的方式。一个 Stream 操作流水线由三部分组成：**数据源 → 中间操作（惰性）→ 终止操作（触发执行）**。
+
+<Info>
+Stream 是**惰性求值**的——中间操作（`filter`、`map` 等）不会立即执行，只有遇到终止操作（`collect`、`forEach` 等）时才真正触发整个流水线。
+</Info>
+
+### 创建 Stream
+
+```java
+import java.util.Arrays;
+import java.util.List;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
+
+// 1. 从集合创建
+List<String> names = Arrays.asList("Alice", "Bob", "Charlie");
+Stream<String> streamFromList = names.stream();
+Stream<String> parallelStream = names.parallelStream(); // 并行流
+
+// 2. 从数组创建
+String[] arr = {"a", "b", "c"};
+Stream<String> streamFromArr = Arrays.stream(arr);
+Stream<String> streamOf = Stream.of("x", "y", "z");
+
+// 3. 数字范围流
+IntStream range = IntStream.range(1, 10);   // [1, 9]
+IntStream rangeClosed = IntStream.rangeClosed(1, 10); // [1, 10]
+
+// 4. 无限流（配合 limit 截取）
+Stream<Integer> generated = Stream.generate(() -> 1).limit(5);
+Stream<Integer> iterated = Stream.iterate(0, n -> n + 2).limit(5); // 0,2,4,6,8
+```
+
+### 常用中间操作
+
+```java
+import java.util.Arrays;
+import java.util.List;
+import java.util.stream.Collectors;
+
+List<String> names = Arrays.asList(
+    "Darcy", "Chris", "Linda", "Sid", "Kim", "Jack", "Paul", "Peter"
+);
+
+// filter：筛选名字长度为 4 的元素
+List<String> filtered = names.stream()
+        .filter(name -> name.length() == 4)
+        .collect(Collectors.toList());
+System.out.println(filtered); // [Sid, Jack, Paul]
+
+// map：将名字转为大写
+List<String> upperNames = names.stream()
+        .map(String::toUpperCase)
+        .collect(Collectors.toList());
+System.out.println(upperNames);
+
+// sorted：按字母排序
+List<String> sorted = names.stream()
+        .sorted()
+        .collect(Collectors.toList());
+
+// sorted + Comparator：按字符串长度从小到大排
+List<String> sortedByLen = names.stream()
+        .sorted((a, b) -> a.length() - b.length())
+        .collect(Collectors.toList());
+
+// distinct：去重
+List<Integer> nums = Arrays.asList(1, 2, 2, 3, 3, 3, 4);
+List<Integer> distinct = nums.stream().distinct().collect(Collectors.toList());
+System.out.println(distinct); // [1, 2, 3, 4]
+
+// limit / skip：截取和跳过
+List<Integer> limited = nums.stream().limit(3).collect(Collectors.toList()); // [1, 2, 2]
+List<Integer> skipped = nums.stream().skip(3).collect(Collectors.toList()); // [3, 3, 3, 4]
+```
+
+### flatMap：扁平化嵌套结构
+
+```java
+import java.util.Arrays;
+import java.util.List;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+// 将多个列表合并为一个扁平列表
+Stream<List<Integer>> nested = Stream.of(
+        Arrays.asList(1),
+        Arrays.asList(2, 3),
+        Arrays.asList(4, 5, 6)
+);
+List<Integer> flat = nested
+        .flatMap(List::stream)
+        .collect(Collectors.toList());
+System.out.println(flat); // [1, 2, 3, 4, 5, 6]
+
+// 将句子列表拆成单词列表
+List<String> sentences = Arrays.asList("Hello World", "Java 8 Stream");
+List<String> words = sentences.stream()
+        .flatMap(s -> Arrays.stream(s.split(" ")))
+        .collect(Collectors.toList());
+System.out.println(words); // [Hello, World, Java, 8, Stream]
+```
+
+### 终止操作与收集
+
+```java
+import java.util.*;
+import java.util.stream.*;
+
+List<Integer> numbers = Arrays.asList(1, 2, 3, 4, 5, 6, 7, 8, 9);
+
+// forEach：遍历
+numbers.stream().forEach(n -> System.out.print(n + " "));
+
+// count：计数
+long count = numbers.stream().filter(n -> n > 5).count();
+System.out.println(count); // 4
+
+// min / max：求最值（返回 Optional）
+Optional<Integer> min = numbers.stream().min(Integer::compareTo);
+Optional<Integer> max = numbers.stream().max(Integer::compareTo);
+System.out.println(min.get() + ", " + max.get()); // 1, 9
+
+// reduce：累计运算
+int sum = numbers.stream().reduce(0, Integer::sum);
+System.out.println(sum); // 45
+
+// collect to List / Set / Map
+List<Integer> evens = numbers.stream()
+        .filter(n -> n % 2 == 0)
+        .collect(Collectors.toList());
+
+Set<Integer> evenSet = numbers.stream()
+        .filter(n -> n % 2 == 0)
+        .collect(Collectors.toSet());
+
+// collect + joining：拼接字符串
+List<String> words = Arrays.asList("Java", "Stream", "API");
+String joined = words.stream().collect(Collectors.joining(", ", "[", "]"));
+System.out.println(joined); // [Java, Stream, API]
+
+// groupingBy：分组
+List<Integer> ages = Arrays.asList(11, 22, 13, 14, 25, 26);
+Map<String, List<Integer>> grouped = ages.stream()
+        .collect(Collectors.groupingBy(age -> age / 10 + "0多岁"));
+System.out.println(grouped); // {10多岁=[11, 13, 14], 20多岁=[22, 25, 26]}
+
+// partitioningBy：按条件分成两组
+Map<Boolean, List<Integer>> partitioned = ages.stream()
+        .collect(Collectors.partitioningBy(age -> age >= 18));
+System.out.println("未成年: " + partitioned.get(false)); // [11, 13, 14]
+System.out.println("成年人: " + partitioned.get(true));  // [22, 25, 26]
+
+// toList()（Java 16+ 简写，Java 8 用 Collectors.toList()）
+List<Integer> bigNums = numbers.stream()
+        .filter(n -> n > 5)
+        .collect(Collectors.toList());
+```
+
+### 数学统计
+
+```java
+import java.util.*;
+import java.util.stream.*;
+
+List<Integer> data = Arrays.asList(1, 2, 3, 4, 5, 6);
+
+IntSummaryStatistics stats = data.stream()
+        .mapToInt(Integer::intValue)
+        .summaryStatistics();
+
+System.out.println("最小值: " + stats.getMin());   // 1
+System.out.println("最大值: " + stats.getMax());   // 6
+System.out.println("元素个数: " + stats.getCount()); // 6
+System.out.println("总和: " + stats.getSum());      // 21
+System.out.println("平均值: " + stats.getAverage()); // 3.5
+```
+
+---
+
+## Optional&lt;T&gt;
+
+`Optional<T>` 是一个容器对象，用于优雅地表示"可能存在也可能不存在"的值，彻底取代返回 `null` 的编码风格，消灭 `NullPointerException`。
+
+### 创建 Optional
+
+```java
+import java.util.Optional;
+
+// of：值不能为 null，否则抛出 NullPointerException
+Optional<String> opt1 = Optional.of("hello");
+
+// empty：空的 Optional
+Optional<String> opt2 = Optional.empty();
+
+// ofNullable：允许传入 null（推荐用于不确定的值）
+Optional<String> opt3 = Optional.ofNullable(null);
+Optional<String> opt4 = Optional.ofNullable("wdbyte.com");
+```
+
+### 常用方法
+
+```java
+import java.util.Optional;
+
+Optional<String> opt = Optional.of("Hello, Java 8!");
+Optional<String> empty = Optional.empty();
+
+// isPresent / isEmpty：检查是否有值
+System.out.println(opt.isPresent());   // true
+System.out.println(empty.isPresent()); // false
+
+// ifPresent：有值时执行操作
+opt.ifPresent(s -> System.out.println("值是: " + s));  // 值是: Hello, Java 8!
+empty.ifPresent(s -> System.out.println("不会执行"));   // 什么都不输出
+
+// orElse：没有值时返回默认值（默认值始终会被计算）
+String val1 = empty.orElse("默认值");
+System.out.println(val1); // 默认值
+
+// orElseGet：没有值时通过 Supplier 生成默认值（惰性求值，推荐）
+String val2 = empty.orElseGet(() -> "动态生成的默认值");
+System.out.println(val2); // 动态生成的默认值
+
+// orElseThrow：没有值时抛出异常
+try {
+    String val3 = empty.orElseThrow(() -> new RuntimeException("值不存在！"));
+} catch (RuntimeException e) {
+    System.out.println(e.getMessage()); // 值不存在！
+}
+
+// map：对值进行转换（返回新的 Optional）
+Optional<Integer> length = opt.map(String::length);
+System.out.println(length.orElse(0)); // 14
+
+// filter：对值进行过滤（不满足条件返回 empty）
+Optional<String> filtered = opt.filter(s -> s.startsWith("Hello"));
+System.out.println(filtered.isPresent()); // true
+
+// 链式调用：实际项目中的典型使用场景
+Optional.ofNullable(getUserName())
+        .map(String::trim)
+        .filter(name -> !name.isEmpty())
+        .ifPresent(name -> System.out.println("用户名: " + name));
+```
+
+<Tip>
+**`orElse` vs `orElseGet` 的区别**：`orElse(defaultVal)` 中的 `defaultVal` 无论 Optional 是否有值都**会被求值**（即表达式一定执行）；而 `orElseGet(() -> defaultVal)` 只在 Optional 为空时才调用 Supplier。如果默认值的生成涉及复杂计算，请使用 `orElseGet`。
+</Tip>
+
+---
+
+## 新日期时间 API
+
+Java 8 引入了 `java.time` 包，彻底解决了旧版 `Date`/`Calendar` 线程不安全、API 设计混乱等问题。新 API 中的类全部是**不可变的（final）**，天然线程安全。
+
+### 核心类
+
+| 类 | 说明 |
+|---|---|
+| `LocalDate` | 仅日期，无时间（年-月-日） |
+| `LocalTime` | 仅时间，无日期（时:分:秒） |
+| `LocalDateTime` | 日期 + 时间，无时区 |
+| `ZonedDateTime` | 带时区的日期时间 |
+| `Duration` | 表示时间段（以秒/纳秒计量） |
+| `Period` | 表示日期段（以年/月/日计量） |
+
+### 获取当前时间
+
+```java
+import java.time.*;
+
+// 获取当前日期
+LocalDate today = LocalDate.now();
+System.out.println("今天: " + today); // 2024-01-15
+
+// 获取当前时间
+LocalTime nowTime = LocalTime.now();
+System.out.println("现在时间: " + nowTime); // 10:30:45.123
+
+// 获取当前日期时间
+LocalDateTime now = LocalDateTime.now();
+System.out.println("当前日期时间: " + now); // 2024-01-15T10:30:45.123
+
+// 带时区
+ZonedDateTime zonedNow = LocalDateTime.now().atZone(ZoneId.of("Asia/Shanghai"));
+System.out.println("上海时间: " + zonedNow);
+
+// 获取具体字段
+System.out.println("年: " + today.getYear());
+System.out.println("月: " + today.getMonthValue());
+System.out.println("日: " + today.getDayOfMonth());
+System.out.println("星期: " + today.getDayOfWeek());
+```
+
+### 创建指定时间
+
+```java
+import java.time.*;
+
+// 创建指定日期
+LocalDate date = LocalDate.of(2024, 1, 15);
+System.out.println(date); // 2024-01-15
+
+// 创建指定时间
+LocalTime time = LocalTime.of(10, 30, 0);
+System.out.println(time); // 10:30
+
+// 创建指定日期时间
+LocalDateTime dateTime = LocalDateTime.of(2024, 1, 15, 10, 30, 0);
+System.out.println(dateTime); // 2024-01-15T10:30
+```
+
+### 日期加减运算
+
+```java
+import java.time.*;
+
+LocalDateTime now = LocalDateTime.now();
+
+// 加法：plusXxx
+LocalDateTime future = now
+        .plusYears(1)
+        .plusMonths(2)
+        .plusDays(3)
+        .plusHours(4)
+        .plusMinutes(5);
+System.out.println("未来时间: " + future);
+
+// 减法：minusXxx
+LocalDateTime past = now.minusMonths(2);
+System.out.println("两个月前: " + past);
+
+// 直接设置某个字段
+LocalDateTime firstDayOfMonth = now.withDayOfMonth(1);
+System.out.println("本月第一天: " + firstDayOfMonth);
+
+// 比较
+LocalDateTime yesterday = now.minusDays(1);
+System.out.println("now 在 yesterday 之后? " + now.isAfter(yesterday)); // true
+```
+
+### 格式化与解析
+
+```java
+import java.time.*;
+import java.time.format.DateTimeFormatter;
+
+LocalDateTime now = LocalDateTime.now();
+
+// 格式化
+String formatted1 = now.format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
+String formatted2 = now.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
+System.out.println(formatted1); // 2024-01-15T10:30:45.123
+System.out.println(formatted2); // 2024-01-15 10:30:45
+
+// 解析
+LocalDate parsed = LocalDate.parse("2024-01-15");
+LocalDateTime parsedDT = LocalDateTime.parse("2024-01-15T10:30:45");
+LocalDate parsedCustom = LocalDate.parse("20240115", DateTimeFormatter.BASIC_ISO_DATE);
+System.out.println(parsedCustom); // 2024-01-15
+```
+
+### Duration 与 Period
+
+```java
+import java.time.*;
+
+// Duration：时间段（用于 LocalTime / LocalDateTime）
+LocalDateTime start = LocalDateTime.of(2024, 1, 1, 0, 0, 0);
+LocalDateTime end = LocalDateTime.of(2024, 1, 15, 12, 0, 0);
+Duration duration = Duration.between(start, end);
+System.out.println("相差天数: " + duration.toDays());     // 14
+System.out.println("相差小时: " + duration.toHours());    // 348
+System.out.println("相差分钟: " + duration.toMinutes());  // 20880
+
+// Period：日期段（用于 LocalDate，精确到年月日）
+LocalDate birthDay = LocalDate.of(1990, 6, 15);
+LocalDate today = LocalDate.now();
+Period period = Period.between(birthDay, today);
+System.out.println("年龄: " + period.getYears() + " 岁 "
+        + period.getMonths() + " 个月 "
+        + period.getDays() + " 天");
+```
+
+---
+
+## forEach 遍历
+
+Java 8 为 `Collection`、`Map` 等都添加了 `forEach` 方法，底层接受一个 `Consumer`。
+
+```java
+import java.util.*;
+
+// 遍历 List
+List<String> techs = Arrays.asList("Java", "Node.js", "C++", "wdbyte.com");
+
+// 方法引用写法（推荐）
+techs.forEach(System.out::println);
+
+// Lambda 写法
+techs.forEach(s -> System.out.println("技术: " + s));
+
+// 遍历 Map（BiConsumer）
+Map<String, String> map = new HashMap<>();
+map.put("java", "JAVA");
+map.put("nodejs", "NODEJS");
+map.put("c++", "C++");
+
+map.forEach((key, value) -> System.out.println(key + " -> " + value));
+
+// 遍历数组（借助 Arrays.stream）
+int[] arr = {1, 2, 3, 4, 5};
+Arrays.stream(arr).forEach(n -> System.out.print(n + " "));
+```
+
+---
+
+## Lambda + Comparator 排序
+
+Java 8 的 `Comparator` 接口增加了大量静态和默认方法，配合 Lambda 让排序代码极其简洁。
+
+```java
+import java.util.*;
+import java.util.stream.Collectors;
+
+// 准备数据
+List<String> names = Arrays.asList("Darcy", "Alice", "Bob", "Charlie", "Eve");
+
+// 1. 自然顺序排序
+names.sort(Comparator.naturalOrder());
+System.out.println(names); // [Alice, Bob, Charlie, Darcy, Eve]
+
+// 2. 逆序排序
+names.sort(Comparator.reverseOrder());
+System.out.println(names); // [Eve, Darcy, Charlie, Bob, Alice]
+
+// 3. 按字符串长度排序
+names.sort(Comparator.comparingInt(String::length));
+System.out.println(names); // [Bob, Eve, Alice, Darcy, Charlie]
+
+// 4. 按长度排序，长度相同时按字母序（多级排序）
+names.sort(Comparator.comparingInt(String::length)
+        .thenComparing(Comparator.naturalOrder()));
+System.out.println(names); // [Bob, Eve, Alice, Darcy, Charlie]
+
+// 5. 对自定义对象排序
+record Person(String name, int age) {}
+List<Person> people = Arrays.asList(
+    new Person("Alice", 30),
+    new Person("Bob", 25),
+    new Person("Charlie", 30),
+    new Person("Dave", 20)
+);
+
+// 先按年龄升序，再按名字字母序
+List<Person> sorted = people.stream()
+        .sorted(Comparator.comparingInt(Person::age)
+                .thenComparing(Person::name))
+        .collect(Collectors.toList());
+sorted.forEach(p -> System.out.println(p.name() + ": " + p.age()));
+// Dave: 20 -> Bob: 25 -> Alice: 30 -> Charlie: 30
+```
+
+<Note>
+在 `List.sort()` 或 `Stream.sorted()` 中使用 `Comparator.comparing...` 系列方法时，传入的是方法引用（`Person::age`），而不是直接调用（`p.age()`）。这样 `Comparator` 才能获得提取键的函数，从而正确比较元素。
+</Note>

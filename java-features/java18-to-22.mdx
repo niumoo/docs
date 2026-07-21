@@ -1,0 +1,716 @@
+---
+title: "Java 18 到 22 新特性：虚拟线程与模式匹配"
+sidebarTitle: "Java 18–22"
+description: "深入讲解 Java 18-22 的核心新特性：Virtual Threads 虚拟线程、Structured Concurrency、Record Patterns、Switch 模式匹配及 Sequenced Collections。"
+---
+
+Java 18 到 Java 22 是 Java 并发编程和模式匹配能力的重大飞跃阶段。其中 **Java 21** 是这一阶段的 **LTS 长期支持版本**，它正式交付了改变 Java 并发编程范式的**虚拟线程（Virtual Threads）**——这是 Project Loom 历经多年研发的成果，让你无需手动管理线程池，就能以同步风格编写出高吞吐量的异步代码。与此同时，**switch 模式匹配**、**Record 模式**、**有序集合（Sequenced Collections）**等特性也使日常 Java 编码更为优雅和安全。
+
+---
+
+## Java 18 新特性
+
+### 默认字符集统一为 UTF-8
+
+Java 18 将 JVM 的默认字符集统一为 **UTF-8**（[JEP 400](https://openjdk.org/jeps/400)），不再取决于操作系统的区域设置。这解决了跨平台文件读写时因字符集不一致导致的乱码问题。
+
+```java
+import java.nio.charset.Charset;
+
+// Java 18+：无论在什么操作系统上，默认字符集都是 UTF-8
+System.out.println(Charset.defaultCharset()); // UTF-8
+
+// 文件读写不再需要显式指定字符集（默认就是 UTF-8）
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+Files.writeString(Path.of("test.txt"), "你好，Java 18！");
+String content = Files.readString(Path.of("test.txt"));
+System.out.println(content); // 你好，Java 18！
+
+// 如果需要兼容旧行为（按系统编码），使用：
+// java -Dfile.encoding=COMPAT -jar app.jar
+```
+
+---
+
+### Simple Web Server
+
+Java 18 内置了一个**简单的静态文件 HTTP 服务器**（[JEP 408](https://openjdk.org/jeps/408)），可以通过命令行一键启动，方便本地开发和快速演示。
+
+```bash
+# 在当前目录启动 HTTP 服务器，默认端口 8000
+$ jwebserver
+
+# 指定目录和端口
+$ jwebserver -d /path/to/dir -p 8080
+
+# 输出示例：
+# Binding to loopback by default. For all interfaces use "-b 0.0.0.0" or "-b ::".
+# Serving /path/to/dir and subdirectories on 127.0.0.1 port 8080
+# URL http://127.0.0.1:8080/
+```
+
+也可以通过 API 在代码中使用：
+
+```java
+import com.sun.net.httpserver.SimpleFileServer;
+import java.net.InetSocketAddress;
+import java.nio.file.Path;
+
+// 创建并启动一个静态文件服务器
+var server = SimpleFileServer.createFileServer(
+    new InetSocketAddress(8080),
+    Path.of(".").toAbsolutePath(),
+    SimpleFileServer.OutputLevel.VERBOSE
+);
+server.start();
+System.out.println("服务器已启动，访问: http://localhost:8080");
+```
+
+---
+
+### Javadoc 代码片段（@snippet）
+
+Java 18 引入了 `@snippet` 标签（[JEP 413](https://openjdk.org/jeps/413)），让你在 Javadoc 注释中嵌入可被 IDE 语法高亮和验证的代码示例，比传统的 `{@code}` 标签更强大。
+
+```java
+/**
+ * 计算两个整数之和。
+ *
+ * 使用示例：
+ * {@snippet :
+ * int result = MathUtils.add(3, 5);
+ * System.out.println(result); // 输出 8 @highlight
+ * }
+ *
+ * @param a 第一个加数
+ * @param b 第二个加数
+ * @return 两数之和
+ */
+public static int add(int a, int b) {
+    return a + b;
+}
+```
+
+---
+
+## Java 19 新特性
+
+### 虚拟线程预览（Project Loom）
+
+虚拟线程（Virtual Threads）是 Java 19 引入的预览特性（[JEP 425](https://openjdk.org/jeps/425)），也是 **Project Loom** 项目的核心成果。它在 Java 21 正式发布——详细的使用示例见 [Java 21 章节](#java-21-lts-虚拟线程与模式匹配正式版)。
+
+---
+
+### Structured Concurrency 预览
+
+结构化并发（[JEP 428](https://openjdk.org/jeps/428)）将多个并发任务视为一个整体，让并发代码的生命周期管理更清晰——父任务负责启动所有子任务，并等待它们全部完成，任何一个子任务失败都会取消其余任务。
+
+```java
+import jdk.incubator.concurrent.StructuredTaskScope;
+
+// Java 19/20 孵化版 API（正式版见 Java 21）
+public class StructuredConcurrencyDemo {
+
+    record UserInfo(String name, List<String> orders) {}
+
+    static String fetchUser(long userId) throws Exception {
+        Thread.sleep(100); // 模拟 I/O 延迟
+        return "User-" + userId;
+    }
+
+    static List<String> fetchOrders(long userId) throws Exception {
+        Thread.sleep(150); // 模拟 I/O 延迟
+        return List.of("Order-1", "Order-2");
+    }
+
+    public static UserInfo loadUserInfo(long userId) throws Exception {
+        // ShutdownOnFailure：任一子任务失败则取消其他任务
+        try (var scope = new StructuredTaskScope.ShutdownOnFailure()) {
+            // 并发提交两个子任务
+            StructuredTaskScope.Subtask<String> userTask =
+                scope.fork(() -> fetchUser(userId));
+            StructuredTaskScope.Subtask<List<String>> ordersTask =
+                scope.fork(() -> fetchOrders(userId));
+
+            // 等待所有子任务完成，如有失败则抛出异常
+            scope.join().throwIfFailed();
+
+            // 所有任务成功后，安全地获取结果
+            return new UserInfo(userTask.get(), ordersTask.get());
+        }
+    }
+}
+```
+
+---
+
+## Java 20 新特性
+
+### Scoped Values 预览
+
+Scoped Values（[JEP 429](https://openjdk.org/jeps/429)）是 `ThreadLocal` 的现代替代方案，专为虚拟线程设计。它提供了一种将只读数据安全地传递给子任务的机制，作用域结束后自动清理。
+
+```java
+import jdk.incubator.concurrent.ScopedValue;
+
+public class ScopedValueDemo {
+    // 声明一个 ScopedValue（类似常量，全局可见但作用域受限）
+    static final ScopedValue<String> CURRENT_USER = ScopedValue.newInstance();
+
+    public static void main(String[] args) {
+        String userName = "alice";
+
+        // 在指定的作用域内绑定值并运行代码
+        ScopedValue.where(CURRENT_USER, userName).run(() -> {
+            System.out.println("当前用户: " + CURRENT_USER.get()); // alice
+            handleRequest();
+        });
+
+        // 作用域结束后，值自动清除
+        System.out.println(CURRENT_USER.orElse("未登录")); // 未登录
+    }
+
+    static void handleRequest() {
+        // 在嵌套调用中同样可以访问
+        System.out.println("处理请求，用户: " + CURRENT_USER.get()); // alice
+    }
+}
+```
+
+<Info>
+与 `ThreadLocal` 相比，`ScopedValue` 的优势在于：
+- **不可变性**：在一个作用域内值是只读的，避免意外修改
+- **自动清理**：作用域结束后自动释放，不会内存泄漏
+- **虚拟线程友好**：可以安全地在大量虚拟线程间使用
+</Info>
+
+---
+
+### Record Patterns 预览
+
+Record Patterns（[JEP 432](https://openjdk.org/jeps/432)）允许在 `instanceof` 中直接**解构 Record 的字段**，无需手动调用 accessor 方法。
+
+```java
+record Point(int x, int y) {}
+enum Color { RED, GREEN, BLUE }
+record ColoredPoint(Point p, Color c) {}
+record Rectangle(ColoredPoint upperLeft, ColoredPoint lowerRight) {}
+
+// Java 20 预览：instanceof Record Pattern
+Object obj = new ColoredPoint(new Point(1, 2), Color.RED);
+
+// 旧写法
+if (obj instanceof ColoredPoint cp) {
+    Point p = cp.p();
+    Color c = cp.c();
+    System.out.println("坐标: (" + p.x() + ", " + p.y() + ")，颜色: " + c);
+}
+
+// 新写法：直接解构
+if (obj instanceof ColoredPoint(Point p, Color c)) {
+    System.out.println("坐标: (" + p.x() + ", " + p.y() + ")，颜色: " + c);
+}
+
+// 嵌套解构
+Object rect = new Rectangle(
+    new ColoredPoint(new Point(0, 0), Color.RED),
+    new ColoredPoint(new Point(5, 5), Color.BLUE)
+);
+if (rect instanceof Rectangle(ColoredPoint(Point ul, Color c1), ColoredPoint(Point lr, Color c2))) {
+    System.out.println("左上: " + ul + "，颜色: " + c1);
+    System.out.println("右下: " + lr + "，颜色: " + c2);
+}
+```
+
+---
+
+## Java 21（LTS）：虚拟线程与模式匹配正式版
+
+Java 21 是**长期支持版本（LTS）**，也是目前业界强烈推荐升级的版本。它将过去几个版本中的预览特性全部稳定化，尤其是虚拟线程的正式发布，标志着 Java 并发编程进入新纪元。
+
+---
+
+### 虚拟线程正式版
+
+虚拟线程（[JEP 444](https://openjdk.org/jeps/444)）是**轻量级的线程**，由 JVM 管理而非操作系统管理。一个 JVM 可以轻松运行**数百万**个虚拟线程，而传统平台线程通常只能维持数千个（受操作系统限制）。虚拟线程特别适合 **I/O 密集型**任务（数据库查询、HTTP 请求等）。
+
+<Warning>
+虚拟线程**不适合** CPU 密集型任务——如果代码主要做大量计算而非 I/O 等待，使用传统线程池反而更高效。虚拟线程的价值在于大量并发 I/O 等待场景下极低的资源占用。
+</Warning>
+
+<Tabs>
+  <Tab title="Thread.ofVirtual()">
+    ```java
+    import java.time.Duration;
+
+    public class VirtualThreadBasic {
+        public static void main(String[] args) throws InterruptedException {
+
+            // 方式 1：Thread.ofVirtual().start() 直接启动
+            Thread vt1 = Thread.ofVirtual().start(() -> {
+                System.out.println("[" + Thread.currentThread().getName()
+                    + "] 虚拟线程正在运行");
+            });
+            vt1.join();
+
+            // 方式 2：命名虚拟线程（先创建，再启动）
+            Thread vt2 = Thread.ofVirtual()
+                    .name("my-virtual-thread")
+                    .unstarted(() -> {
+                        String name = Thread.currentThread().getName();
+                        System.out.println("[" + name + "] Hello, Virtual Thread!");
+                    });
+            vt2.start();
+            vt2.join();
+
+            // 方式 3：Thread.startVirtualThread 快捷方式
+            Thread vt3 = Thread.startVirtualThread(() -> {
+                System.out.println("快捷方式启动的虚拟线程");
+            });
+            vt3.join();
+
+            // 判断是否为虚拟线程
+            System.out.println("vt1 是虚拟线程? " + vt1.isVirtual()); // true
+            System.out.println("vt2 是虚拟线程? " + vt2.isVirtual()); // true
+
+            // 对比：平台线程（传统线程）
+            Thread platformThread = Thread.ofPlatform().start(() ->
+                System.out.println("这是传统平台线程，isVirtual=" +
+                    Thread.currentThread().isVirtual())
+            );
+            platformThread.join();
+        }
+    }
+    ```
+  </Tab>
+  <Tab title="newVirtualThreadPerTaskExecutor">
+    ```java
+    import java.time.Duration;
+    import java.util.concurrent.Executors;
+    import java.util.stream.IntStream;
+
+    public class VirtualThreadExecutor {
+        public static void main(String[] args) throws InterruptedException {
+
+            // 使用 newVirtualThreadPerTaskExecutor：每个任务分配一个虚拟线程
+            long start = System.currentTimeMillis();
+
+            try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+                // 提交 10,000 个任务，每个任务阻塞 1 秒（模拟 I/O）
+                IntStream.range(0, 10_000).forEach(i -> {
+                    executor.submit(() -> {
+                        // 模拟数据库查询 / HTTP 调用的等待时间
+                        Thread.sleep(Duration.ofSeconds(1));
+                        return i;
+                    });
+                });
+            } // try-with-resources 会等待所有任务完成
+
+            long elapsed = System.currentTimeMillis() - start;
+            System.out.printf("10,000 个任务（每个等待 1s）共耗时: %dms%n", elapsed);
+            // 输出约 1000-2000ms（并发执行，而非 10,000 秒串行执行！）
+        }
+    }
+    ```
+  </Tab>
+  <Tab title="对比传统线程池">
+    ```java
+    import java.time.Duration;
+    import java.util.concurrent.Executors;
+    import java.util.concurrent.TimeUnit;
+    import java.util.stream.IntStream;
+
+    public class ThreadComparison {
+
+        static void runWithThreadPool(int taskCount) throws Exception {
+            long start = System.currentTimeMillis();
+            // 固定大小线程池（200 个线程）
+            try (var pool = Executors.newFixedThreadPool(200)) {
+                IntStream.range(0, taskCount).forEach(i ->
+                    pool.submit(() -> {
+                        Thread.sleep(Duration.ofMillis(100)); // 模拟 I/O
+                        return i;
+                    })
+                );
+                pool.shutdown();
+                pool.awaitTermination(60, TimeUnit.SECONDS);
+            }
+            System.out.printf("传统线程池（%d 线程, %d 任务）: %dms%n",
+                200, taskCount, System.currentTimeMillis() - start);
+        }
+
+        static void runWithVirtualThreads(int taskCount) throws Exception {
+            long start = System.currentTimeMillis();
+            try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+                IntStream.range(0, taskCount).forEach(i ->
+                    executor.submit(() -> {
+                        Thread.sleep(Duration.ofMillis(100)); // 模拟 I/O
+                        return i;
+                    })
+                );
+            }
+            System.out.printf("虚拟线程（%d 任务）: %dms%n",
+                taskCount, System.currentTimeMillis() - start);
+        }
+
+        public static void main(String[] args) throws Exception {
+            int taskCount = 10_000;
+            runWithThreadPool(taskCount);
+            // 传统线程池（200 线程, 10000 任务）: ~5000ms
+
+            runWithVirtualThreads(taskCount);
+            // 虚拟线程（10000 任务）: ~200ms（大幅领先）
+        }
+    }
+    ```
+  </Tab>
+  <Tab title="Web 服务实践">
+    ```java
+    import com.sun.net.httpserver.HttpServer;
+    import java.net.InetSocketAddress;
+    import java.util.concurrent.Executors;
+
+    // 在 HTTP 服务器中使用虚拟线程处理每个请求
+    public class VirtualThreadWebServer {
+        public static void main(String[] args) throws Exception {
+            var server = HttpServer.create(new InetSocketAddress(8080), 0);
+
+            // 关键：使用虚拟线程执行器处理 HTTP 请求
+            // 每个请求都在独立的虚拟线程中处理
+            server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+
+            server.createContext("/api/user", exchange -> {
+                // 模拟数据库查询（I/O 阻塞）
+                Thread.sleep(50);
+                String response = """
+                    {"name": "Alice", "lang": "Java 21"}
+                    """;
+                byte[] bytes = response.getBytes();
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+                exchange.close();
+            });
+
+            server.start();
+            System.out.println("服务器启动，访问 http://localhost:8080/api/user");
+            // 使用虚拟线程，可以轻松应对数万并发连接
+        }
+    }
+    ```
+  </Tab>
+</Tabs>
+
+---
+
+### Record Patterns 正式版
+
+Record Patterns 在 Java 21 正式发布（[JEP 440](https://openjdk.org/jeps/440)），可以在 `instanceof` 和 `switch` 中解构 Record。
+
+```java
+record Dog(String name, int age) {}
+enum Color { WHITE, GREY, BLACK }
+record MyDog(Dog dog, Color color) {}
+
+public class RecordPatternDemo {
+    public static void main(String[] args) {
+
+        // instanceof 解构
+        Object obj = new Dog("Husky", 2);
+        if (obj instanceof Dog(String name, int age)) {
+            System.out.println("狗的名字: " + name + "，年龄: " + age);
+        }
+
+        // 嵌套解构
+        Object myDog = new MyDog(new Dog("Corgi", 3), Color.BLACK);
+        if (myDog instanceof MyDog(Dog(String name, int age), Color color)) {
+            System.out.printf("狗: %s，年龄: %d，毛色: %s%n", name, age, color);
+        }
+
+        // 在 switch 中使用（配合模式匹配 switch）
+        Object shape = new Dog("Poodle", 5);
+        String result = switch (shape) {
+            case Dog(String n, int a) when a < 3  -> n + " 是幼犬";
+            case Dog(String n, int a)              -> n + " 已成年（" + a + " 岁）";
+            default                                -> "未知";
+        };
+        System.out.println(result); // Poodle 已成年（5 岁）
+    }
+}
+```
+
+---
+
+### Pattern Matching for Switch 正式版
+
+Switch 模式匹配在 Java 21 正式发布（[JEP 441](https://openjdk.org/jeps/441)），让 switch 能够匹配**任意类型**，并支持守卫（`when` 子句）。
+
+```java
+public class SwitchPatternDemo {
+
+    // 对任意 Object 进行模式匹配
+    static String describe(Object obj) {
+        return switch (obj) {
+            case Integer i when i > 0  -> "正整数: " + i;
+            case Integer i when i < 0  -> "负整数: " + i;
+            case Integer i             -> "零";
+            case Long l                -> "长整型: " + l;
+            case Double d              -> String.format("浮点数: %.2f", d);
+            case String s when s.isBlank() -> "空字符串";
+            case String s              -> "字符串: " + s;
+            case null                  -> "空值 (null)";
+            default                    -> "其他类型: " + obj.getClass().getSimpleName();
+        };
+    }
+
+    // 配合密封类使用（穷举匹配，无需 default）
+    sealed interface Shape permits Circle, Rectangle, Triangle {}
+    record Circle(double radius) implements Shape {}
+    record Rectangle(double width, double height) implements Shape {}
+    record Triangle(double base, double height) implements Shape {}
+
+    static double area(Shape shape) {
+        return switch (shape) {
+            case Circle(double r)             -> Math.PI * r * r;
+            case Rectangle(double w, double h)-> w * h;
+            case Triangle(double b, double h) -> 0.5 * b * h;
+        };
+        // 无需 default：编译器知道 sealed 的所有子类型已穷举
+    }
+
+    public static void main(String[] args) {
+        System.out.println(describe(42));       // 正整数: 42
+        System.out.println(describe(-3));       // 负整数: -3
+        System.out.println(describe("hello"));  // 字符串: hello
+        System.out.println(describe(null));     // 空值 (null)
+
+        System.out.println(area(new Circle(5)));         // 78.53...
+        System.out.println(area(new Rectangle(4, 6)));   // 24.0
+        System.out.println(area(new Triangle(3, 8)));    // 12.0
+    }
+}
+```
+
+---
+
+### Sequenced Collections
+
+Java 21 引入了有序集合接口（[JEP 431](https://openjdk.org/jeps/431)），为所有"元素插入有序"的集合提供了统一的 API，解决了 Java 8 以来操作首尾元素 API 不一致的问题。
+
+```java
+import java.util.*;
+
+public class SequencedCollectionDemo {
+    public static void main(String[] args) {
+
+        // Java 21 之前：不同集合获取首尾元素的方式各异，不统一
+        ArrayList<Integer> list = new ArrayList<>(List.of(1, 2, 3, 4, 5));
+        Deque<Integer> deque = new ArrayDeque<>(List.of(1, 2, 3, 4, 5));
+        LinkedHashSet<Integer> lhs = new LinkedHashSet<>(List.of(1, 2, 3, 4, 5));
+
+        // Java 21 统一 API：getFirst() / getLast()
+        System.out.println(list.getFirst());  // 1
+        System.out.println(deque.getFirst()); // 1
+        System.out.println(lhs.getFirst());   // 1
+
+        System.out.println(list.getLast());   // 5
+        System.out.println(deque.getLast());  // 5
+        System.out.println(lhs.getLast());    // 5
+
+        // addFirst / addLast / removeFirst / removeLast
+        list.addFirst(0);
+        list.addLast(6);
+        System.out.println(list); // [0, 1, 2, 3, 4, 5, 6]
+
+        list.removeFirst();
+        list.removeLast();
+        System.out.println(list); // [1, 2, 3, 4, 5]
+
+        // reversed()：返回逆序视图（非副本，修改会同步）
+        System.out.println(list.reversed()); // [5, 4, 3, 2, 1]
+        list.reversed().forEach(n -> System.out.print(n + " "));
+        System.out.println();
+
+        // SequencedMap（LinkedHashMap）
+        LinkedHashMap<Integer, String> map = new LinkedHashMap<>();
+        for (int i = 1; i <= 5; i++) map.put(i, "v" + i);
+
+        System.out.println(map.firstEntry()); // 1=v1
+        System.out.println(map.lastEntry());  // 5=v5
+        map.reversed().forEach((k, v) -> System.out.print(k + " "));
+        // 5 4 3 2 1
+    }
+}
+```
+
+---
+
+### String Templates 预览
+
+Java 21 以预览特性引入了字符串模板（[JEP 430](https://openjdk.org/jeps/430)），提供类型安全的字符串插值，类似其他语言的模板字符串，但更安全（可防止 SQL 注入等问题）。
+
+```java
+// Java 21 预览特性（需要 --enable-preview）
+// import static java.lang.StringTemplate.STR;
+
+String name = "Alice";
+int age = 30;
+
+// STR 模板处理器：简单插值
+String greeting = STR."你好，\{name}！你今年 \{age} 岁。";
+System.out.println(greeting); // 你好，Alice！你今年 30 岁。
+
+// 可以嵌入任意表达式
+String result = STR."1 + 1 = \{1 + 1}";
+String upper = STR."名字大写: \{name.toUpperCase()}";
+
+// FMT 模板处理器：支持格式化
+String formatted = FMT."价格: ¥%,.2f\{99.5}";
+System.out.println(formatted); // 价格: ¥99.50
+```
+
+<Note>
+String Templates 在 Java 21/22/23 为预览特性，并在 Java 23 中被**撤回**重新设计（JEP 465 Draft）。因此在当前生产环境中，建议使用 `String.format()` 或文本块代替，等待正式稳定版本。
+</Note>
+
+---
+
+## Java 22 新特性
+
+### Unnamed Variables and Patterns（未命名变量）
+
+Java 22 正式发布了未命名变量和模式（[JEP 456](https://openjdk.org/jeps/456)），用下划线 `_` 表示你不关心的变量，明确表达"这个值我用不上"的意图，让代码更清晰。
+
+```java
+import java.util.List;
+
+public class UnnamedVarDemo {
+    public static void main(String[] args) {
+
+        // 在 for-each 中：只关心迭代次数，不关心元素值
+        List<Integer> list = List.of(1, 2, 3, 4, 5, 6, 7, 8);
+        int count = 0;
+        for (Integer _ : list) {
+            count++;
+        }
+        System.out.println("列表大小: " + count); // 8
+
+        // 在 try-catch 中：只需要捕获异常但不需要异常变量
+        try {
+            int result = Integer.parseInt("not a number");
+        } catch (NumberFormatException _) {
+            System.out.println("解析失败，使用默认值");
+        }
+
+        // 在 switch 模式匹配中：匹配类型但不需要绑定变量
+        Object obj = "Hello";
+        String kind = switch (obj) {
+            case Integer _  -> "整数";
+            case String _   -> "字符串";
+            case Double _   -> "浮点数";
+            default         -> "其他";
+        };
+        System.out.println(kind); // 字符串
+
+        // 在 lambda 中：某些参数不需要使用
+        List<String> names = List.of("Alice", "Bob", "Charlie");
+        names.forEach(_ -> System.out.println("处理一个元素"));
+
+        // Record Pattern 中：只关心部分字段
+        record Point(int x, int y, int z) {}
+        Object point = new Point(1, 2, 3);
+        if (point instanceof Point(int x, _, _)) {
+            System.out.println("只需要 x 坐标: " + x); // 只需要 x 坐标: 1
+        }
+    }
+}
+```
+
+---
+
+### Statements Before super()（预览）
+
+Java 22 引入了一项预览特性（[JEP 447](https://openjdk.org/jeps/447)）：允许在子类构造函数调用 `super()` 之前执行语句（此前 Java 强制要求 `super()` 必须是构造函数的第一条语句）。
+
+```java
+public class StatementsBeforeSuperDemo {
+
+    static class Base {
+        Base(int value) {
+            System.out.println("Base 构造: " + value);
+        }
+    }
+
+    static class Child extends Base {
+
+        // Java 22 之前：super() 必须是第一句，参数验证无法在此处进行
+        // Child(int value) {
+        //     if (value < 0) throw new IllegalArgumentException("不能为负"); // 编译错误！
+        //     super(value);
+        // }
+
+        // Java 22 预览（--enable-preview）：super() 之前可以有语句
+        Child(int value) {
+            // 现在可以在 super() 之前进行参数验证
+            if (value < 0) {
+                throw new IllegalArgumentException("值不能为负: " + value);
+            }
+            // 也可以做数据转换后传给父类
+            super(value * 2);
+        }
+    }
+
+    // 更实用的例子：日志记录 + 验证
+    static class SecureConnection extends Object {
+        private final String host;
+
+        SecureConnection(String host, int port) {
+            // Java 22：super() 之前可以验证和处理参数
+            var normalizedHost = host.toLowerCase().trim();
+            if (normalizedHost.isEmpty()) {
+                throw new IllegalArgumentException("主机名不能为空");
+            }
+            // 注意：此时不能使用 this 引用（对象尚未创建完成）
+            super();
+            this.host = normalizedHost + ":" + port;
+        }
+    }
+
+    public static void main(String[] args) {
+        Child c = new Child(5);
+        // Base 构造: 10
+
+        try {
+            Child bad = new Child(-1);
+        } catch (IllegalArgumentException e) {
+            System.out.println("捕获到: " + e.getMessage());
+            // 捕获到: 值不能为负: -1
+        }
+    }
+}
+```
+
+---
+
+## 特性演进一览
+
+下表汇总了 Java 18–22 各版本的主要特性及其状态：
+
+| 特性 | 首次引入 | 正式发布 | 说明 |
+|---|---|---|---|
+| UTF-8 默认字符集 | Java 18 | Java 18 | 跨平台字符集统一 |
+| Simple Web Server | Java 18 | Java 18 | 内置静态文件服务器 |
+| Virtual Threads | Java 19（预览）| **Java 21（LTS）** | 轻量级线程，Project Loom |
+| Structured Concurrency | Java 19（孵化）| Java 21（预览）| 结构化并发任务管理 |
+| Scoped Values | Java 20（孵化）| Java 21（预览）| ThreadLocal 的现代替代 |
+| Record Patterns | Java 20（预览）| **Java 21（LTS）** | Record 解构匹配 |
+| Switch 模式匹配 | Java 21（预览 v4）| **Java 21（LTS）** | switch 任意类型匹配 |
+| Sequenced Collections | — | **Java 21（LTS）** | 统一有序集合 API |
+| String Templates | Java 21（预览）| 撤回重设计 | 等待后续版本 |
+| Unnamed Variables | Java 21（预览）| **Java 22** | `_` 忽略不需要的变量 |
+| Statements before super() | Java 22（预览）| 进行中 | 构造函数灵活性提升 |
+
+<Tip>
+如果你正在进行 Java 版本升级决策，**Java 21 LTS** 是目前最推荐的升级目标。虚拟线程、Record 模式匹配和有序集合接口均已在此版本正式稳定，可以放心用于生产环境。
+</Tip>

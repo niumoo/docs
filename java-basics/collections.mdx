@@ -1,0 +1,403 @@
+---
+title: "Java 集合框架：List、Set、Map 使用指南"
+sidebarTitle: "集合框架"
+description: "全面讲解 Java 集合框架体系：List（ArrayList/LinkedList）、Set（HashSet/TreeSet/LinkedHashSet）、Map（HashMap/TreeMap/LinkedHashMap）的使用、区别与选型，以及 Collections 工具类和 Stream 转 Map 示例。"
+---
+
+Java 集合框架（Java Collections Framework）是 Java 标准库中最重要的组成部分之一。与固定长度的数组不同，集合能够**动态地存储和管理可变数量的对象**，并提供了丰富的操作接口。掌握 List、Set、Map 三大接口及其主要实现类，对于日常 Java 开发至关重要。本文将带你系统学习 Java 集合框架的体系结构，深入理解各类集合的特性与适用场景，并通过完整代码示例帮助你快速上手。
+
+---
+
+## 集合框架体系概览
+
+Java 集合框架的核心接口层级如下：
+
+```
+java.lang.Iterable
+    └── java.util.Collection
+            ├── List（有序、可重复）
+            │     ├── ArrayList
+            │     ├── LinkedList
+            │     └── Vector（过时，线程安全）
+            ├── Set（无序/有序、不可重复）
+            │     ├── HashSet
+            │     ├── LinkedHashSet
+            │     └── TreeSet
+            └── Queue（队列）
+                  ├── LinkedList
+                  └── PriorityQueue
+
+java.util.Map（键值对，Key 唯一）
+    ├── HashMap
+    ├── LinkedHashMap
+    ├── TreeMap
+    └── Hashtable（过时，线程安全）
+```
+
+<Note>
+  `Map` 不继承 `Collection` 接口，它是独立的顶级接口，专门用于存储键值对（Key-Value）数据。
+</Note>
+
+---
+
+## List — 有序可重复列表
+
+`List` 接口保证元素的**插入顺序**，允许存储重复元素，支持通过索引随机访问。
+
+### ArrayList — 基于动态数组
+
+`ArrayList` 内部使用数组实现，**随机访问速度快（O(1)）**，但在列表中间插入/删除元素较慢（O(n)）。
+
+```java
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+public class ArrayListDemo {
+    public static void main(String[] args) {
+        List<String> list = new ArrayList<>();
+
+        // 添加元素
+        list.add("Java");
+        list.add("Python");
+        list.add("Go");
+        list.add("Java");         // 允许重复
+        list.add(1, "Kotlin");    // 在索引 1 处插入
+
+        System.out.println(list); // [Java, Kotlin, Python, Go, Java]
+
+        // 访问元素
+        System.out.println(list.get(0));      // Java
+        System.out.println(list.size());      // 5
+        System.out.println(list.contains("Go")); // true
+        System.out.println(list.indexOf("Java")); // 0（第一次出现的索引）
+
+        // 修改元素
+        list.set(2, "Rust");      // 将索引 2 的元素替换
+        System.out.println(list); // [Java, Kotlin, Rust, Go, Java]
+
+        // 删除元素
+        list.remove(0);           // 按索引删除
+        list.remove("Go");        // 按值删除（删除第一个匹配项）
+        System.out.println(list); // [Kotlin, Rust, Java]
+
+        // 排序
+        List<Integer> nums = new ArrayList<>(List.of(5, 3, 8, 1, 9));
+        Collections.sort(nums);   // 升序排序
+        System.out.println(nums); // [1, 3, 5, 8, 9]
+
+        // 遍历
+        for (String lang : list) {
+            System.out.print(lang + " ");
+        }
+        System.out.println();
+
+        // 子列表
+        List<Integer> sub = nums.subList(1, 4); // [3, 5, 8]
+        System.out.println(sub);
+    }
+}
+```
+
+### LinkedList — 基于双向链表
+
+`LinkedList` 内部使用双向链表实现，**在头尾及中间位置插入/删除速度快（O(1)）**，但随机访问较慢（O(n)）。它同时实现了 `Deque` 接口，可用作栈或队列。
+
+```java
+import java.util.LinkedList;
+
+public class LinkedListDemo {
+    public static void main(String[] args) {
+        LinkedList<String> deque = new LinkedList<>();
+
+        // 作为双端队列
+        deque.addFirst("B");   // 头部添加
+        deque.addFirst("A");
+        deque.addLast("C");    // 尾部添加
+        deque.addLast("D");
+        System.out.println(deque); // [A, B, C, D]
+
+        System.out.println(deque.peekFirst()); // A（查看头部，不移除）
+        System.out.println(deque.peekLast());  // D（查看尾部，不移除）
+        System.out.println(deque.pollFirst()); // A（移除并返回头部）
+        System.out.println(deque);             // [B, C, D]
+    }
+}
+```
+
+---
+
+## Set — 不重复集合
+
+`Set` 接口保证元素**唯一性**，不允许重复。
+
+### HashSet — 哈希表实现（无序）
+
+```java
+import java.util.HashSet;
+import java.util.Set;
+
+public class HashSetDemo {
+    public static void main(String[] args) {
+        Set<String> set = new HashSet<>();
+
+        set.add("apple");
+        set.add("banana");
+        set.add("orange");
+        set.add("apple");  // 重复元素，不会被添加
+        set.add("grape");
+
+        System.out.println(set);         // 输出顺序不固定，如 [banana, orange, apple, grape]
+        System.out.println(set.size());  // 4（重复的 apple 只保留一个）
+        System.out.println(set.contains("banana")); // true
+
+        set.remove("orange");
+        System.out.println(set); // [banana, apple, grape]（顺序仍不固定）
+
+        // 集合运算
+        Set<String> set2 = new HashSet<>(Set.of("banana", "grape", "mango"));
+
+        // 交集
+        Set<String> intersection = new HashSet<>(set);
+        intersection.retainAll(set2);
+        System.out.println("交集：" + intersection); // [banana, grape]
+
+        // 并集
+        Set<String> union = new HashSet<>(set);
+        union.addAll(set2);
+        System.out.println("并集：" + union);
+
+        // 差集
+        Set<String> diff = new HashSet<>(set);
+        diff.removeAll(set2);
+        System.out.println("差集：" + diff); // [apple]
+    }
+}
+```
+
+### TreeSet — 红黑树实现（有序）
+
+```java
+import java.util.TreeSet;
+
+public class TreeSetDemo {
+    public static void main(String[] args) {
+        TreeSet<Integer> treeSet = new TreeSet<>();
+        treeSet.add(5);
+        treeSet.add(1);
+        treeSet.add(8);
+        treeSet.add(3);
+        treeSet.add(7);
+
+        // 元素按自然顺序（升序）排列
+        System.out.println(treeSet); // [1, 3, 5, 7, 8]
+
+        System.out.println(treeSet.first());    // 1（最小值）
+        System.out.println(treeSet.last());     // 8（最大值）
+        System.out.println(treeSet.floor(6));   // 5（≤6 的最大值）
+        System.out.println(treeSet.ceiling(6)); // 7（≥6 的最小值）
+
+        // 获取子集 [3, 7)
+        System.out.println(treeSet.subSet(3, 7)); // [3, 5]
+    }
+}
+```
+
+### LinkedHashSet — 保持插入顺序
+
+```java
+import java.util.LinkedHashSet;
+import java.util.Set;
+
+public class LinkedHashSetDemo {
+    public static void main(String[] args) {
+        Set<String> linked = new LinkedHashSet<>();
+        linked.add("banana");
+        linked.add("apple");
+        linked.add("cherry");
+        linked.add("apple"); // 重复，不添加
+
+        // 保持插入顺序
+        System.out.println(linked); // [banana, apple, cherry]
+    }
+}
+```
+
+---
+
+## Map — 键值对映射
+
+`Map` 接口存储一组键值对（Key-Value），每个 Key 唯一，每个 Key 映射到一个 Value。
+
+### HashMap — 哈希表实现（无序）
+
+```java
+import java.util.HashMap;
+import java.util.Map;
+
+public class HashMapDemo {
+    public static void main(String[] args) {
+        Map<String, Integer> scores = new HashMap<>();
+
+        // 添加键值对
+        scores.put("Alice", 95);
+        scores.put("Bob",   87);
+        scores.put("Carol", 92);
+        scores.put("Alice", 98); // Key 重复，新值覆盖旧值
+
+        System.out.println(scores); // {Bob=87, Alice=98, Carol=92}（顺序不固定）
+
+        // 访问
+        System.out.println(scores.get("Alice"));      // 98
+        System.out.println(scores.get("Dave"));       // null（Key 不存在）
+        System.out.println(scores.getOrDefault("Dave", 0)); // 0（不存在时返回默认值）
+
+        // 判断
+        System.out.println(scores.containsKey("Bob"));    // true
+        System.out.println(scores.containsValue(87));     // true
+        System.out.println(scores.size());                // 3
+
+        // 删除
+        scores.remove("Bob");
+        System.out.println(scores); // {Alice=98, Carol=92}
+
+        // 遍历方式一：entrySet（推荐，高效）
+        System.out.println("--- entrySet 遍历 ---");
+        for (Map.Entry<String, Integer> entry : scores.entrySet()) {
+            System.out.println(entry.getKey() + " -> " + entry.getValue());
+        }
+
+        // 遍历方式二：keySet
+        System.out.println("--- keySet 遍历 ---");
+        for (String key : scores.keySet()) {
+            System.out.println(key + " -> " + scores.get(key));
+        }
+
+        // 遍历方式三：forEach（JDK 8+）
+        System.out.println("--- forEach 遍历 ---");
+        scores.forEach((k, v) -> System.out.println(k + " -> " + v));
+
+        // 其他实用方法（JDK 8+）
+        scores.putIfAbsent("Dave", 75);  // Key 不存在时才放入
+        scores.merge("Alice", 2, Integer::sum); // Alice 的值 +2 → 100
+        scores.compute("Carol", (k, v) -> v == null ? 0 : v + 10); // Carol +10 → 102
+        System.out.println(scores);
+    }
+}
+```
+
+### TreeMap — 红黑树实现（按 Key 排序）
+
+```java
+import java.util.TreeMap;
+
+public class TreeMapDemo {
+    public static void main(String[] args) {
+        TreeMap<String, Integer> map = new TreeMap<>();
+        map.put("banana", 3);
+        map.put("apple",  5);
+        map.put("cherry", 2);
+        map.put("date",   8);
+
+        // Key 按字典序排列
+        System.out.println(map); // {apple=5, banana=3, cherry=2, date=8}
+
+        System.out.println(map.firstKey());         // apple
+        System.out.println(map.lastKey());          // date
+        System.out.println(map.headMap("cherry"));  // {apple=5, banana=3}（小于 cherry 的部分）
+        System.out.println(map.tailMap("cherry"));  // {cherry=2, date=8}（大于等于 cherry 的部分）
+    }
+}
+```
+
+---
+
+## Collections 工具类
+
+`java.util.Collections` 提供了一组操作集合的静态工具方法：
+
+```java
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+public class CollectionsUtilDemo {
+    public static void main(String[] args) {
+        List<Integer> list = new ArrayList<>(List.of(5, 3, 8, 1, 9, 2));
+
+        Collections.sort(list);                // 升序排序
+        System.out.println(list);              // [1, 2, 3, 5, 8, 9]
+
+        Collections.reverse(list);            // 反转
+        System.out.println(list);              // [9, 8, 5, 3, 2, 1]
+
+        Collections.shuffle(list);            // 随机打乱
+        System.out.println(list);              // 随机顺序
+
+        System.out.println(Collections.max(list)); // 最大值
+        System.out.println(Collections.min(list)); // 最小值
+        System.out.println(Collections.frequency(List.of(1,2,1,3,1), 1)); // 3，统计出现次数
+
+        Collections.fill(list, 0);            // 用指定值填充所有元素
+        System.out.println(list);              // [0, 0, 0, 0, 0, 0]
+
+        // 创建不可修改的集合
+        List<String> immutable = Collections.unmodifiableList(new ArrayList<>(List.of("a", "b")));
+        // immutable.add("c"); // ❌ 会抛出 UnsupportedOperationException
+
+        // 线程安全的集合包装（不推荐，推荐使用 java.util.concurrent 包）
+        List<String> syncList = Collections.synchronizedList(new ArrayList<>());
+    }
+}
+```
+
+---
+
+## 用 Stream 将 List 转为 Map
+
+```java
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+public class ListToMapDemo {
+    record Student(String name, int score) {}
+
+    public static void main(String[] args) {
+        List<Student> students = List.of(
+            new Student("Alice", 95),
+            new Student("Bob",   87),
+            new Student("Carol", 92)
+        );
+
+        // 将 List<Student> 转换为 Map<name, score>
+        Map<String, Integer> scoreMap = students.stream()
+            .collect(Collectors.toMap(
+                Student::name,    // Key 提取器
+                Student::score    // Value 提取器
+            ));
+        System.out.println(scoreMap); // {Alice=95, Bob=87, Carol=92}
+
+        // 分组：按分数是否 ≥ 90 分组
+        Map<Boolean, List<Student>> grouped = students.stream()
+            .collect(Collectors.partitioningBy(s -> s.score() >= 90));
+        System.out.println("90分以上：" + grouped.get(true));
+        System.out.println("90分以下：" + grouped.get(false));
+    }
+}
+```
+
+---
+
+## 各集合实现类选型指南
+
+| 集合类 | 底层结构 | 有序 | 去重 | 线程安全 | 推荐场景 |
+|--------|---------|------|------|---------|---------|
+| `ArrayList` | 动态数组 | 插入序 | ❌ | ❌ | 随机访问多，增删少 |
+| `LinkedList` | 双向链表 | 插入序 | ❌ | ❌ | 频繁头尾插入/删除，当栈/队列 |
+| `HashSet` | 哈希表 | ❌ | ✅ | ❌ | 快速判断元素是否存在 |
+| `LinkedHashSet` | 哈希表+链表 | 插入序 | ✅ | ❌ | 需要去重且保持插入顺序 |
+| `TreeSet` | 红黑树 | 排序 | ✅ | ❌ | 需要有序且去重的集合 |
+| `HashMap` | 哈希表 | ❌ | Key唯一 | ❌ | 最常用的键值对存储 |
+| `LinkedHashMap` | 哈希表+链表 | 插入序 | Key唯一 | ❌ | 键值对且需保持插入顺序 |
+| `TreeMap` | 红黑树 | Key排序 | Key唯一 | ❌ | 需要按 Key 排序的映射 |

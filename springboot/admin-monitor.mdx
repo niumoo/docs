@@ -1,0 +1,336 @@
+---
+title: "Spring Boot Admin：可视化监控 Spring Boot 应用"
+sidebarTitle: "Admin 监控"
+description: "从零搭建 Spring Boot Admin 监控系统，涵盖 Server/Client 配置、Actuator 端点开放、安全加固、日志动态调整、通知告警等生产级实践。"
+---
+
+Spring Boot Admin 是一个开源的社区项目，它基于 Spring Boot Actuator 提供的端点数据，为你的应用程序提供一个美观、功能丰富的可视化监控界面。通过它，你可以实时查看应用的健康状态、JVM 内存、线程信息、HTTP 调用记录，甚至在不重启的情况下动态调整日志级别。本文将完整演示从服务端到客户端的全套配置，以及安全加固和告警通知的实现方式。
+
+## 整体架构
+
+```
+┌─────────────────────────────────────────────┐
+│  Spring Boot Admin Server（独立 Spring Boot 应用）
+│  - 提供可视化 Web UI（默认端口 8080）
+│  - 聚合所有客户端的监控数据
+└──────────────────┬──────────────────────────┘
+                   │ HTTP 注册 + 轮询 Actuator 端点
+       ┌───────────┴──────────────────────┐
+       │                                  │
+┌──────▼──────┐                  ┌────────▼──────┐
+│ 客户端应用 A │                  │ 客户端应用 B  │
+│ (spring-boot-│                  │ (spring-boot- │
+│ admin-client)│                  │ admin-client) │
+└─────────────┘                  └───────────────┘
+```
+
+## 搭建 Admin Server
+
+创建一个独立的 Spring Boot 项目作为监控服务端。
+
+**`pom.xml` 依赖：**
+
+```xml
+<dependencies>
+    <dependency>
+        <groupId>de.codecentric</groupId>
+        <artifactId>spring-boot-admin-starter-server</artifactId>
+        <version>3.3.3</version>
+    </dependency>
+    <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-web</artifactId>
+    </dependency>
+</dependencies>
+```
+
+**主启动类添加 `@EnableAdminServer`：**
+
+```java
+import de.codecentric.boot.admin.server.config.EnableAdminServer;
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+
+@SpringBootApplication
+@EnableAdminServer
+public class AdminServerApplication {
+    public static void main(String[] args) {
+        SpringApplication.run(AdminServerApplication.class, args);
+    }
+}
+```
+
+**`application.yml`：**
+
+```yaml
+server:
+  port: 9090   # Admin UI 访问端口
+
+spring:
+  application:
+    name: admin-server
+```
+
+启动后访问 `http://localhost:9090` 即可看到 Admin UI 界面。
+
+## 配置客户端应用
+
+在需要被监控的 Spring Boot 应用中，添加 Admin Client 依赖：
+
+```xml
+<dependencies>
+    <dependency>
+        <groupId>de.codecentric</groupId>
+        <artifactId>spring-boot-admin-starter-client</artifactId>
+        <version>3.3.3</version>
+    </dependency>
+    <!-- Actuator 是 Admin Client 的数据来源，必须引入 -->
+    <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-actuator</artifactId>
+    </dependency>
+</dependencies>
+```
+
+**客户端 `application.yml`：**
+
+```yaml
+server:
+  port: 8080
+
+spring:
+  application:
+    name: my-service      # 在 Admin UI 中显示的应用名称
+  boot:
+    admin:
+      client:
+        url: http://localhost:9090   # Admin Server 地址
+        instance:
+          prefer-ip: true            # 使用 IP 而非主机名注册
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: "*"    # 暴露所有 Actuator 端点（生产环境应按需开放）
+  endpoint:
+    health:
+      show-details: always    # health 端点显示详细信息
+    shutdown:
+      enabled: false          # 生产环境禁用远程关闭
+  info:
+    env:
+      enabled: true
+```
+
+<Warning>
+`management.endpoints.web.exposure.include=*` 会暴露所有 Actuator 端点，包括环境变量（含密码）和线程堆栈信息。生产环境中务必配合 Spring Security 进行访问控制，或将管理端口与业务端口分离。
+</Warning>
+
+## Actuator 核心端点
+
+Spring Boot Actuator 提供了丰富的内置端点：
+
+| 端点路径 | 功能描述 |
+|---------|----------|
+| `/actuator/health` | 应用健康状态（磁盘、数据库、Redis 等） |
+| `/actuator/info` | 应用信息（版本、git 提交等） |
+| `/actuator/metrics` | JVM 内存、GC、HTTP 请求指标 |
+| `/actuator/env` | 环境变量和配置属性 |
+| `/actuator/loggers` | 查看和动态修改日志级别 |
+| `/actuator/threaddump` | 线程快照 |
+| `/actuator/heapdump` | 堆内存 Dump 文件下载 |
+| `/actuator/beans` | 所有 Spring Bean 信息 |
+| `/actuator/mappings` | 所有 HTTP 路由映射 |
+| `/actuator/caches` | 缓存信息 |
+
+**在 `application.yml` 中添加自定义 info 信息：**
+
+```yaml
+info:
+  app:
+    name: my-service
+    version: "@project.version@"    # 从 pom.xml 读取版本号
+    description: 这是我的业务服务
+  java:
+    version: "@java.version@"
+```
+
+## Admin UI 核心功能
+
+<CardGroup cols={2}>
+  <Card title="健康状态总览" icon="heart-pulse">
+    首页实时显示所有已注册应用的 UP/DOWN/OFFLINE 状态，颜色高亮快速识别故障应用。
+  </Card>
+  <Card title="JVM 监控图表" icon="chart-line">
+    实时折线图展示堆内存、非堆内存、GC 次数和耗时，帮助发现内存泄漏问题。
+  </Card>
+  <Card title="动态日志级别" icon="list">
+    无需重启，在 UI 上直接将指定包或类的日志级别从 INFO 调整为 DEBUG，排查生产问题利器。
+  </Card>
+  <Card title="线程与堆栈" icon="layer-group">
+    查看当前所有线程的状态，一键下载 heapdump 文件配合 MAT 等工具分析内存问题。
+  </Card>
+</CardGroup>
+
+## 安全加固
+
+生产环境中必须对 Admin Server 和 Actuator 端点进行安全保护。
+
+**在 Admin Server 中集成 Spring Security：**
+
+```xml
+<dependency>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-security</artifactId>
+</dependency>
+```
+
+```java
+import de.codecentric.boot.admin.server.config.AdminServerProperties;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.SavedRequestAwareAuthenticationSuccessHandler;
+
+@Configuration
+public class SecurityConfig {
+
+    private final String adminContextPath;
+
+    public SecurityConfig(AdminServerProperties properties) {
+        this.adminContextPath = properties.getContextPath();
+    }
+
+    @Bean
+    public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+        SavedRequestAwareAuthenticationSuccessHandler successHandler =
+            new SavedRequestAwareAuthenticationSuccessHandler();
+        successHandler.setTargetUrlParameter("redirectTo");
+        successHandler.setDefaultTargetUrl(adminContextPath + "/");
+
+        http
+            .authorizeHttpRequests(auth -> auth
+                .requestMatchers(adminContextPath + "/assets/**").permitAll()
+                .requestMatchers(adminContextPath + "/login").permitAll()
+                .anyRequest().authenticated()
+            )
+            .formLogin(form -> form
+                .loginPage(adminContextPath + "/login")
+                .successHandler(successHandler)
+            )
+            .logout(logout -> logout
+                .logoutUrl(adminContextPath + "/logout")
+            )
+            .csrf(csrf -> csrf.disable())   // Admin Client 注册需要禁用 CSRF
+            .httpBasic(Customizer.withDefaults()); // 允许 Client HTTP Basic 认证注册
+
+        return http.build();
+    }
+}
+```
+
+**`application.yml` 设置管理员账号：**
+
+```yaml
+spring:
+  security:
+    user:
+      name: admin
+      password: your_secure_password
+```
+
+**客户端配置 Server 认证信息：**
+
+```yaml
+spring:
+  boot:
+    admin:
+      client:
+        url: http://localhost:9090
+        username: admin
+        password: your_secure_password
+```
+
+**分离管理端口（推荐）：**
+
+```yaml
+# 将 Actuator 端点绑定到不同端口，避免通过业务端口访问
+management:
+  server:
+    port: 8081
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,loggers
+```
+
+## 配置告警通知
+
+当应用状态发生变化（如从 UP 变为 DOWN）时，Admin Server 可以发送邮件或 Slack 通知。
+
+**邮件通知配置：**
+
+```xml
+<dependency>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-mail</artifactId>
+</dependency>
+```
+
+```yaml
+spring:
+  mail:
+    host: smtp.example.com
+    port: 587
+    username: alert@example.com
+    password: mail_password
+    properties:
+      mail.smtp.auth: true
+      mail.smtp.starttls.enable: true
+
+  boot:
+    admin:
+      notify:
+        mail:
+          to: ops-team@example.com
+          from: alert@example.com
+          cc: manager@example.com
+          ignore-changes:            # 忽略特定状态变化，减少噪音
+            - "UNKNOWN:UP"
+```
+
+**通过自定义通知器对接企业微信等渠道：**
+
+```java
+import de.codecentric.boot.admin.server.domain.entities.Instance;
+import de.codecentric.boot.admin.server.domain.entities.InstanceRepository;
+import de.codecentric.boot.admin.server.domain.events.InstanceEvent;
+import de.codecentric.boot.admin.server.domain.events.InstanceStatusChangedEvent;
+import de.codecentric.boot.admin.server.notify.AbstractStatusChangeNotifier;
+import reactor.core.publisher.Mono;
+
+@Component
+public class WeChatNotifier extends AbstractStatusChangeNotifier {
+
+    public WeChatNotifier(InstanceRepository repository) {
+        super(repository);
+    }
+
+    @Override
+    protected Mono<Void> doNotify(InstanceEvent event, Instance instance) {
+        if (event instanceof InstanceStatusChangedEvent statusEvent) {
+            String msg = String.format(
+                "应用 [%s] 状态变更：%s → %s",
+                instance.getRegistration().getName(),
+                statusEvent.getStatusInfo().getStatus(),
+                instance.getStatusInfo().getStatus()
+            );
+            // 调用企业微信 Webhook API 发送消息
+            System.out.println("发送企业微信告警: " + msg);
+        }
+        return Mono.empty();
+    }
+}
+```

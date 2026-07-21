@@ -1,0 +1,340 @@
+---
+title: "SQLite 入门教程：轻量级嵌入式数据库使用指南"
+sidebarTitle: "SQLite"
+description: "学习在 Java 中使用 SQLite 嵌入式数据库：JDBC 操作、Spring Boot JPA 集成、WAL 模式、数据类型与使用场景说明，附完整代码示例。"
+---
+
+SQLite 是世界上使用最广泛的数据库引擎。它没有独立的服务进程，整个数据库存储在单个文件中，零配置，开箱即用。无论是桌面应用、移动 App、还是中小型 Web 服务，SQLite 都是值得优先考虑的轻量级选择。
+
+---
+
+## 什么是 SQLite？
+
+SQLite 的核心特点：
+
+<CardGroup cols={2}>
+  <Card title="无服务器" icon="server">
+    不需要安装和管理数据库服务进程，直接读写本地文件
+  </Card>
+  <Card title="单文件存储" icon="file">
+    整个数据库（表、索引、数据）存储在一个 `.db` 文件中，便于备份和迁移
+  </Card>
+  <Card title="零配置" icon="circle-check">
+    无需用户管理、连接字符串只需文件路径，极简部署
+  </Card>
+  <Card title="跨平台" icon="globe">
+    数据文件跨平台兼容，Windows 上创建的 .db 文件可直接在 Linux 上打开
+  </Card>
+</CardGroup>
+
+**适用场景：** 桌面软件、移动应用（Android）、IoT 设备、开发/测试环境、小型 Web 服务、配置存储。
+
+**不适合：** 高并发写操作（SQLite 同一时刻只允许一个写事务）、超大数据量（TB 级）、分布式场景。
+
+---
+
+## 添加 JDBC 依赖
+
+```xml pom.xml
+<dependency>
+    <groupId>org.xerial</groupId>
+    <artifactId>sqlite-jdbc</artifactId>
+    <version>3.43.0.0</version>
+</dependency>
+```
+
+---
+
+## JDBC 基础操作
+
+### 建立连接
+
+```java
+import java.sql.*;
+
+// 连接到文件数据库（不存在则自动创建）
+String url = "jdbc:sqlite:myapp.db";
+
+// 连接到内存数据库（程序退出后数据消失，适合测试）
+String memUrl = "jdbc:sqlite::memory:";
+
+try (Connection conn = DriverManager.getConnection(url)) {
+    System.out.println("SQLite 连接成功");
+    System.out.println("数据库路径：" + conn.getMetaData().getURL());
+}
+```
+
+### 创建表
+
+```java
+public static void createTable(Connection conn) throws SQLException {
+    String sql = """
+        CREATE TABLE IF NOT EXISTS users (
+            id       INTEGER PRIMARY KEY AUTOINCREMENT,
+            name     TEXT    NOT NULL,
+            email    TEXT    UNIQUE,
+            age      INTEGER,
+            created  TEXT    DEFAULT (datetime('now'))
+        )
+        """;
+    try (Statement stmt = conn.createStatement()) {
+        stmt.execute(sql);
+        System.out.println("表创建成功");
+    }
+}
+```
+
+### 插入数据（CRUD）
+
+```java
+// 插入数据（使用 PreparedStatement 防止 SQL 注入）
+public static long insertUser(Connection conn, String name,
+                               String email, int age) throws SQLException {
+    String sql = "INSERT INTO users (name, email, age) VALUES (?, ?, ?)";
+    try (PreparedStatement pstmt = conn.prepareStatement(
+            sql, Statement.RETURN_GENERATED_KEYS)) {
+
+        pstmt.setString(1, name);
+        pstmt.setString(2, email);
+        pstmt.setInt(3, age);
+        pstmt.executeUpdate();
+
+        // 获取自增主键
+        try (ResultSet keys = pstmt.getGeneratedKeys()) {
+            if (keys.next()) {
+                long id = keys.getLong(1);
+                System.out.println("插入成功，ID = " + id);
+                return id;
+            }
+        }
+        return -1;
+    }
+}
+
+// 查询数据
+public static void queryUsers(Connection conn) throws SQLException {
+    String sql = "SELECT id, name, email, age FROM users WHERE age > ?";
+    try (PreparedStatement pstmt = conn.prepareStatement(sql)) {
+        pstmt.setInt(1, 18);
+        try (ResultSet rs = pstmt.executeQuery()) {
+            while (rs.next()) {
+                System.out.printf("ID=%-3d  name=%-10s  email=%-25s  age=%d%n",
+                    rs.getInt("id"),
+                    rs.getString("name"),
+                    rs.getString("email"),
+                    rs.getInt("age"));
+            }
+        }
+    }
+}
+
+// 更新数据
+public static int updateUser(Connection conn, long id, String newEmail)
+        throws SQLException {
+    String sql = "UPDATE users SET email = ? WHERE id = ?";
+    try (PreparedStatement pstmt = conn.prepareStatement(sql)) {
+        pstmt.setString(1, newEmail);
+        pstmt.setLong(2, id);
+        int affected = pstmt.executeUpdate();
+        System.out.println("更新了 " + affected + " 行");
+        return affected;
+    }
+}
+
+// 删除数据
+public static int deleteUser(Connection conn, long id) throws SQLException {
+    String sql = "DELETE FROM users WHERE id = ?";
+    try (PreparedStatement pstmt = conn.prepareStatement(sql)) {
+        pstmt.setLong(1, id);
+        int affected = pstmt.executeUpdate();
+        System.out.println("删除了 " + affected + " 行");
+        return affected;
+    }
+}
+```
+
+### 完整使用示例
+
+```java
+public class SQLiteDemo {
+    public static void main(String[] args) throws SQLException {
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:demo.db")) {
+
+            // 开启 WAL 模式提升并发性能（推荐）
+            try (Statement stmt = conn.createStatement()) {
+                stmt.execute("PRAGMA journal_mode=WAL");
+            }
+
+            createTable(conn);
+
+            long id1 = insertUser(conn, "aLang",  "alang@example.com",  27);
+            long id2 = insertUser(conn, "darcy",  "darcy@example.com",  25);
+            long id3 = insertUser(conn, "wdbyte", "hi@wdbyte.com",      30);
+
+            System.out.println("\n--- 查询所有 age > 18 的用户 ---");
+            queryUsers(conn);
+
+            System.out.println("\n--- 更新邮箱 ---");
+            updateUser(conn, id1, "newalang@example.com");
+
+            System.out.println("\n--- 删除用户 ---");
+            deleteUser(conn, id3);
+
+            System.out.println("\n--- 更新后的用户列表 ---");
+            queryUsers(conn);
+        }
+    }
+}
+```
+
+---
+
+## 事务处理
+
+```java
+public static void batchInsert(Connection conn, List<User> users)
+        throws SQLException {
+    conn.setAutoCommit(false); // 关闭自动提交
+    String sql = "INSERT INTO users (name, email, age) VALUES (?, ?, ?)";
+
+    try (PreparedStatement pstmt = conn.prepareStatement(sql)) {
+        for (User user : users) {
+            pstmt.setString(1, user.getName());
+            pstmt.setString(2, user.getEmail());
+            pstmt.setInt(3, user.getAge());
+            pstmt.addBatch();
+        }
+        pstmt.executeBatch();
+        conn.commit();
+        System.out.println("批量插入成功：" + users.size() + " 条");
+
+    } catch (SQLException e) {
+        conn.rollback(); // 出错时回滚
+        System.err.println("批量插入失败，已回滚：" + e.getMessage());
+        throw e;
+    } finally {
+        conn.setAutoCommit(true);
+    }
+}
+```
+
+---
+
+## Spring Boot + JPA 集成
+
+```xml pom.xml
+<dependencies>
+    <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-data-jpa</artifactId>
+    </dependency>
+    <dependency>
+        <groupId>org.xerial</groupId>
+        <artifactId>sqlite-jdbc</artifactId>
+        <version>3.43.0.0</version>
+    </dependency>
+    <!-- SQLite Hibernate 方言 -->
+    <dependency>
+        <groupId>org.hibernate.orm</groupId>
+        <artifactId>hibernate-community-dialects</artifactId>
+    </dependency>
+</dependencies>
+```
+
+```yaml application.yml
+spring:
+  datasource:
+    url: jdbc:sqlite:./data/myapp.db
+    driver-class-name: org.sqlite.JDBC
+  jpa:
+    database-platform: org.hibernate.community.dialect.SQLiteDialect
+    hibernate:
+      ddl-auto: update        # 自动建表/更新结构
+    show-sql: true
+    properties:
+      hibernate:
+        format_sql: true
+```
+
+```java
+import jakarta.persistence.*;
+
+@Entity
+@Table(name = "users")
+public class User {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    @Column(nullable = false)
+    private String name;
+
+    @Column(unique = true)
+    private String email;
+
+    private Integer age;
+
+    // 构造器、getter/setter 省略
+}
+
+// Repository
+public interface UserRepository extends JpaRepository<User, Long> {
+    List<User> findByAgeGreaterThan(int age);
+    Optional<User> findByEmail(String email);
+}
+```
+
+---
+
+## WAL 模式
+
+默认情况下 SQLite 使用 DELETE 日志模式，不支持并发读写。开启 WAL（Write-Ahead Logging）模式后，读写可以并发执行。
+
+```java
+// 建立连接后立即开启 WAL 模式
+try (Connection conn = DriverManager.getConnection("jdbc:sqlite:myapp.db");
+     Statement stmt = conn.createStatement()) {
+    stmt.execute("PRAGMA journal_mode=WAL");
+    ResultSet rs = stmt.executeQuery("PRAGMA journal_mode");
+    System.out.println("日志模式：" + rs.getString(1)); // wal
+}
+```
+
+WAL 模式的优势：
+- 读操作不阻塞写操作
+- 写操作不阻塞读操作
+- 崩溃后可靠恢复
+
+---
+
+## SQLite 数据类型
+
+SQLite 采用**动态类型（Dynamic Typing）**系统，与 MySQL/PostgreSQL 的强类型不同：
+
+| 存储类 | 说明 | 对应 Java 类型 |
+|--------|------|---------------|
+| `NULL` | 空值 | `null` |
+| `INTEGER` | 带符号整数，1/2/3/4/6/8 字节 | `int`、`long` |
+| `REAL` | 8 字节 IEEE 浮点数 | `double`、`float` |
+| `TEXT` | UTF-8/UTF-16 字符串 | `String` |
+| `BLOB` | 原始字节 | `byte[]` |
+
+<Note>
+SQLite 没有专门的 `BOOLEAN` 和 `DATETIME` 类型。布尔值通常存储为 `INTEGER`（0/1），日期时间通常存储为 `TEXT`（ISO 格式）或 `INTEGER`（Unix 时间戳）。
+</Note>
+
+---
+
+## SQLite 的限制
+
+| 限制 | 说明 | 应对方案 |
+|------|------|----------|
+| 并发写 | 同一时刻只允许一个写事务 | 开启 WAL 模式，减少写入频率 |
+| ALTER TABLE | 不支持删除/重命名列（旧版本）| 重建表或升级到 SQLite 3.35+ |
+| 存储大小 | 理论最大 281TB，实践中适合 < 1TB | 超过 1TB 考虑迁移到 PostgreSQL |
+| 网络访问 | 本地文件，不支持远程连接 | 结合 HTTP 代理使用，或换用服务器数据库 |
+
+<Tip>
+如果你的应用后期可能需要迁移到 MySQL/PostgreSQL，建议从一开始就用 Spring Data JPA，这样只需修改 `application.yml` 中的数据源配置，业务代码无需改动。
+</Tip>

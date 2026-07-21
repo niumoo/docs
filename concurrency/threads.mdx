@@ -1,0 +1,432 @@
+---
+title: "Java 线程基础：创建、运行与线程生命周期"
+sidebarTitle: "线程基础"
+description: "深入讲解 Java 线程的三种创建方式、六种生命周期状态、常用方法、守护线程与 ThreadLocal，附完整代码示例。"
+---
+
+Java 中的线程是程序执行的最小单元。理解线程的创建方式与生命周期，是掌握并发编程的第一步。本章带你从零开始，系统地了解 Java 线程的核心概念与实用技巧。
+
+## 创建线程的三种方式
+
+Java 提供了三种主要的线程创建方式，每种方式适用于不同的场景。
+
+<Tabs>
+  <Tab title="extends Thread">
+    通过继承 `Thread` 类并重写 `run()` 方法来创建线程。这是最直观的方式，但由于 Java 不支持多重继承，一旦继承了 `Thread`，就无法再继承其他类。
+
+    ```java
+    public class MyThread extends Thread {
+
+        private final String taskName;
+
+        public MyThread(String taskName) {
+            super(taskName); // 设置线程名称
+            this.taskName = taskName;
+        }
+
+        @Override
+        public void run() {
+            System.out.println("线程 [" + getName() + "] 正在执行任务: " + taskName);
+            for (int i = 1; i <= 5; i++) {
+                System.out.println(getName() + " -> 步骤 " + i);
+                try {
+                    Thread.sleep(200);
+                } catch (InterruptedException e) {
+                    System.out.println(getName() + " 被中断");
+                    Thread.currentThread().interrupt(); // 恢复中断状态
+                    return;
+                }
+            }
+            System.out.println(getName() + " 任务完成");
+        }
+
+        public static void main(String[] args) {
+            MyThread t1 = new MyThread("数据处理");
+            MyThread t2 = new MyThread("日志写入");
+            t1.start(); // 注意：调用 start() 而非 run()
+            t2.start();
+        }
+    }
+    ```
+
+    <Warning>
+      永远调用 `start()` 而不是直接调用 `run()`。直接调用 `run()` 只是在当前线程中普通地执行方法，不会创建新线程。
+    </Warning>
+  </Tab>
+  <Tab title="implements Runnable">
+    实现 `Runnable` 接口是更推荐的方式。它将"任务"与"线程"解耦，同一个 `Runnable` 可以被多个线程复用。
+
+    ```java
+    public class MyRunnable implements Runnable {
+
+        private final String taskName;
+
+        public MyRunnable(String taskName) {
+            this.taskName = taskName;
+        }
+
+        @Override
+        public void run() {
+            System.out.println("线程 [" + Thread.currentThread().getName()
+                + "] 正在执行: " + taskName);
+        }
+
+        public static void main(String[] args) {
+            Runnable task = new MyRunnable("网络请求");
+
+            // 同一个 Runnable 交给不同线程执行
+            Thread t1 = new Thread(task, "worker-1");
+            Thread t2 = new Thread(task, "worker-2");
+            t1.start();
+            t2.start();
+
+            // Java 8+ 可使用 Lambda 简化
+            Thread t3 = new Thread(() -> {
+                System.out.println("Lambda 线程: " + Thread.currentThread().getName());
+            }, "lambda-worker");
+            t3.start();
+        }
+    }
+    ```
+  </Tab>
+  <Tab title="Callable + FutureTask">
+    `Callable` 是 `Runnable` 的升级版：它可以返回结果，并且能抛出受检异常。配合 `FutureTask` 使用，可以获取异步计算的结果。
+
+    ```java
+    import java.util.concurrent.*;
+
+    public class CallableDemo {
+
+        // 模拟一个耗时计算任务，返回计算结果
+        static class SumTask implements Callable<Long> {
+            private final long limit;
+
+            SumTask(long limit) {
+                this.limit = limit;
+            }
+
+            @Override
+            public Long call() throws Exception {
+                System.out.println("计算线程 [" + Thread.currentThread().getName() + "] 开始");
+                long sum = 0;
+                for (long i = 1; i <= limit; i++) {
+                    sum += i;
+                }
+                Thread.sleep(500); // 模拟耗时
+                return sum;
+            }
+        }
+
+        public static void main(String[] args) throws Exception {
+            Callable<Long> task = new SumTask(1_000_000L);
+            FutureTask<Long> futureTask = new FutureTask<>(task);
+
+            Thread thread = new Thread(futureTask, "sum-worker");
+            thread.start();
+
+            System.out.println("主线程继续执行其他工作...");
+
+            // get() 会阻塞直到结果可用
+            Long result = futureTask.get();
+            System.out.println("计算结果: " + result);
+
+            // 也可以设置超时
+            // Long result = futureTask.get(2, TimeUnit.SECONDS);
+        }
+    }
+    ```
+
+    <Note>
+      `FutureTask` 同时实现了 `Runnable` 和 `Future` 接口，既可以被 `Thread` 包装执行，也可以提交给线程池。在实际项目中，更常见的做法是将 `Callable` 提交给 `ExecutorService`。
+    </Note>
+  </Tab>
+</Tabs>
+
+## 线程的生命周期
+
+Java 线程在其生命周期中会经历以下六种状态（定义在 `Thread.State` 枚举中）：
+
+```
+NEW ──→ RUNNABLE ──→ TERMINATED
+              ↕
+         BLOCKED
+         WAITING
+      TIMED_WAITING
+```
+
+| 状态 | 说明 |
+|------|------|
+| `NEW` | 线程已创建但尚未调用 `start()` |
+| `RUNNABLE` | 线程正在 JVM 中执行，或等待操作系统调度 |
+| `BLOCKED` | 线程等待获取 `synchronized` 监视器锁 |
+| `WAITING` | 线程无限期等待另一个线程执行特定操作（如 `Object.wait()`、`Thread.join()`） |
+| `TIMED_WAITING` | 线程在指定时间内等待（如 `Thread.sleep(ms)`、`Object.wait(ms)`） |
+| `TERMINATED` | 线程执行完毕或因异常退出 |
+
+```java
+public class ThreadStateDemo {
+
+    public static void main(String[] args) throws InterruptedException {
+        Object lock = new Object();
+
+        Thread t = new Thread(() -> {
+            synchronized (lock) {
+                try {
+                    lock.wait(3000); // TIMED_WAITING
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }, "state-demo");
+
+        System.out.println("创建后: " + t.getState()); // NEW
+
+        t.start();
+        Thread.sleep(100);
+        System.out.println("等待中: " + t.getState()); // TIMED_WAITING
+
+        t.join();
+        System.out.println("结束后: " + t.getState()); // TERMINATED
+    }
+}
+```
+
+## 常用线程方法
+
+### start() 与 run()
+
+- `start()`：启动新线程，JVM 会在新线程中调用 `run()`。
+- `run()`：只是普通方法调用，不创建新线程。
+
+### sleep(ms) — 让线程休眠
+
+`Thread.sleep()` 让当前线程暂停执行指定毫秒数，**不释放**已持有的锁。
+
+```java
+try {
+    System.out.println("开始休眠");
+    Thread.sleep(1000); // 休眠 1 秒
+    System.out.println("休眠结束");
+} catch (InterruptedException e) {
+    // 收到中断信号时，sleep 抛出此异常
+    Thread.currentThread().interrupt(); // 最佳实践：重置中断标志
+    System.out.println("休眠被中断");
+}
+```
+
+### join() — 等待线程完成
+
+`join()` 使当前线程等待目标线程执行完毕后再继续。
+
+```java
+public class JoinDemo {
+    public static void main(String[] args) throws InterruptedException {
+        Thread worker = new Thread(() -> {
+            System.out.println("worker 开始工作");
+            try { Thread.sleep(2000); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            System.out.println("worker 完成工作");
+        });
+
+        worker.start();
+        System.out.println("主线程等待 worker 完成...");
+        worker.join(); // 主线程在此阻塞
+        System.out.println("主线程继续执行"); // worker 完成后才会打印
+    }
+}
+```
+
+### interrupt()、isInterrupted() 与 interrupted()
+
+Java 使用**协作式中断**机制——调用 `interrupt()` 只是设置中断标志，线程需要自行检查并响应。
+
+```java
+public class InterruptDemo {
+
+    public static void main(String[] args) throws InterruptedException {
+        Thread worker = new Thread(() -> {
+            while (!Thread.currentThread().isInterrupted()) {
+                System.out.println("worker 正在运行...");
+                try {
+                    Thread.sleep(500);
+                } catch (InterruptedException e) {
+                    // sleep 期间被中断，异常会清除中断标志，需要重新设置
+                    System.out.println("sleep 被中断，退出循环");
+                    Thread.currentThread().interrupt(); // 重置中断标志
+                    break;
+                }
+            }
+            System.out.println("worker 已退出");
+        });
+
+        worker.start();
+        Thread.sleep(1500);
+        worker.interrupt(); // 请求中断
+        worker.join();
+    }
+}
+```
+
+<Note>
+  `Thread.interrupted()` 是静态方法，检查当前线程中断状态并**清除**标志；`isInterrupted()` 是实例方法，只检查不清除。推荐使用 `isInterrupted()`。
+</Note>
+
+### yield() — 让出 CPU
+
+`Thread.yield()` 提示调度器当前线程愿意让出 CPU，但调度器可以忽略这个提示。
+
+```java
+Thread.yield(); // 仅作提示，不保证效果，实际项目中很少使用
+```
+
+## 守护线程 vs 用户线程
+
+Java 线程分为**用户线程**（User Thread）和**守护线程**（Daemon Thread）。JVM 在所有用户线程结束后会自动退出，无论守护线程是否还在运行。
+
+```java
+public class DaemonDemo {
+
+    public static void main(String[] args) throws InterruptedException {
+        Thread daemon = new Thread(() -> {
+            while (true) {
+                System.out.println("守护线程运行中...");
+                try {
+                    Thread.sleep(500);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        });
+
+        daemon.setDaemon(true); // 必须在 start() 之前设置
+        daemon.start();
+
+        Thread.sleep(1500); // 主线程（用户线程）运行 1.5 秒后退出
+        System.out.println("主线程退出，JVM 将随之终止，守护线程被强制停止");
+    }
+}
+```
+
+<Warning>
+  必须在调用 `start()` 之前调用 `setDaemon(true)`，否则会抛出 `IllegalThreadStateException`。GC 线程就是典型的守护线程。
+</Warning>
+
+## ThreadLocal — 线程本地变量
+
+`ThreadLocal` 为每个线程提供独立的变量副本，彻底避免了线程间共享状态的问题。常用于存储数据库连接、用户会话信息等线程私有数据。
+
+```java
+public class ThreadLocalDemo {
+
+    // 为每个线程维护独立的用户 ID
+    private static final ThreadLocal<String> currentUser = new ThreadLocal<>();
+
+    // 带初始值的 ThreadLocal
+    private static final ThreadLocal<Integer> requestCount =
+        ThreadLocal.withInitial(() -> 0);
+
+    static void processRequest(String userId) {
+        currentUser.set(userId);
+        requestCount.set(requestCount.get() + 1);
+
+        try {
+            System.out.println("[" + Thread.currentThread().getName() + "] "
+                + "用户: " + currentUser.get()
+                + ", 请求次数: " + requestCount.get());
+            // 模拟业务处理
+            Thread.sleep(100);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            currentUser.remove();   // ⚠️ 必须在 finally 中清理，防止内存泄漏
+        }
+    }
+
+    public static void main(String[] args) throws InterruptedException {
+        Thread t1 = new Thread(() -> {
+            processRequest("user-A");
+            processRequest("user-A");
+        }, "thread-1");
+
+        Thread t2 = new Thread(() -> {
+            processRequest("user-B");
+        }, "thread-2");
+
+        t1.start();
+        t2.start();
+        t1.join();
+        t2.join();
+    }
+}
+```
+
+<Warning>
+  在线程池场景中，线程会被复用，如果不调用 `remove()` 清理 `ThreadLocal`，上一个任务的数据会污染下一个任务，还可能造成内存泄漏。**务必在 `finally` 块中调用 `remove()`**。
+</Warning>
+
+### InheritableThreadLocal
+
+`InheritableThreadLocal` 允许子线程继承父线程的 `ThreadLocal` 值：
+
+```java
+private static final InheritableThreadLocal<String> inheritableLocal =
+    new InheritableThreadLocal<>();
+
+public static void main(String[] args) throws InterruptedException {
+    inheritableLocal.set("父线程的值");
+
+    Thread child = new Thread(() -> {
+        // 子线程可以读到父线程设置的值
+        System.out.println("子线程读取: " + inheritableLocal.get()); // 输出: 父线程的值
+    });
+
+    child.start();
+    child.join();
+}
+```
+
+## 线程命名与优先级
+
+良好的线程命名能极大地方便调试和问题排查：
+
+```java
+public class ThreadNamingDemo {
+
+    public static void main(String[] args) {
+        // 创建时命名
+        Thread t1 = new Thread(() -> {}, "payment-worker-1");
+
+        // 设置优先级（1-10，默认为 5）
+        t1.setPriority(Thread.MAX_PRIORITY); // 10，最高优先级
+
+        Thread t2 = new Thread(() -> {});
+        t2.setName("report-generator");
+        t2.setPriority(Thread.MIN_PRIORITY); // 1，最低优先级
+
+        System.out.println(t1.getName() + " 优先级: " + t1.getPriority());
+        System.out.println(t2.getName() + " 优先级: " + t2.getPriority());
+        System.out.println("当前线程: " + Thread.currentThread().getName());
+    }
+}
+```
+
+<Tip>
+  优先级只是给操作系统调度器的**提示**，不同平台的行为可能不同，不要依赖线程优先级来保证执行顺序。在实际开发中，合理命名线程（尤其是线程池中的线程）是定位问题的重要手段。
+</Tip>
+
+## 小结
+
+<Steps>
+  <Step title="选择合适的创建方式">
+    优先使用 `Runnable`（任务与线程解耦），需要返回值时使用 `Callable + FutureTask`，实际项目中通常配合线程池使用。
+  </Step>
+  <Step title="正确处理中断">
+    使用协作式中断，在 `catch (InterruptedException)` 后调用 `Thread.currentThread().interrupt()` 恢复中断标志。
+  </Step>
+  <Step title="合理使用 ThreadLocal">
+    存储线程私有数据时，务必在使用完毕后调用 `remove()` 防止内存泄漏，线程池场景下尤为重要。
+  </Step>
+  <Step title="为线程命名">
+    为所有线程或线程池提供有意义的名称，便于在线程转储（Thread Dump）中快速定位问题。
+  </Step>
+</Steps>

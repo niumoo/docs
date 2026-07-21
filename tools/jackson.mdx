@@ -1,0 +1,382 @@
+---
+title: "Jackson JSON 解析完全教程：ObjectMapper 使用指南"
+sidebarTitle: "Jackson"
+description: "深入学习 Jackson 库的 ObjectMapper，掌握序列化、反序列化、常用注解、集合处理、树模型与日期时间处理，附完整代码示例。"
+---
+
+Jackson 是 Java 生态中最流行的 JSON 处理库，被 Spring Boot 默认集成。通过 `ObjectMapper` 你可以轻松地在 Java 对象与 JSON 字符串之间相互转换。本文将带你系统掌握 Jackson 的核心用法。
+
+## 添加依赖
+
+```xml pom.xml
+<dependency>
+    <groupId>com.fasterxml.jackson.core</groupId>
+    <artifactId>jackson-databind</artifactId>
+    <version>2.15.2</version>
+</dependency>
+<!-- 日期时间支持（Java 8+） -->
+<dependency>
+    <groupId>com.fasterxml.jackson.datatype</groupId>
+    <artifactId>jackson-datatype-jsr310</artifactId>
+    <version>2.15.2</version>
+</dependency>
+```
+
+## ObjectMapper 基础
+
+`ObjectMapper` 是 Jackson 的核心入口，线程安全，建议全局复用同一个实例。
+
+### 序列化：对象转 JSON
+
+```java
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+public class Person {
+    private String name;
+    private Integer age;
+    private List<String> skillList;
+    // 省略构造器、getter/setter
+}
+
+ObjectMapper objectMapper = new ObjectMapper();
+
+Person person = new Person("aLang", 27, Arrays.asList("java", "c++"));
+String json = objectMapper.writeValueAsString(person);
+// 输出：{"name":"aLang","age":27,"skillList":["java","c++"]}
+System.out.println(json);
+```
+
+### 反序列化：JSON 转对象
+
+```java
+String json = "{\"name\":\"aLang\",\"age\":27,\"skillList\":[\"java\",\"c++\"]}";
+Person person = objectMapper.readValue(json, Person.class);
+System.out.println(person.getName()); // aLang
+```
+
+你也可以从 `byte[]` 或 `File` 中读取 JSON：
+
+```java
+// 从字节数组反序列化
+Person p1 = objectMapper.readValue(json.getBytes(), Person.class);
+
+// 从文件读取
+Person p2 = objectMapper.readValue(new File("person.json"), Person.class);
+```
+
+### 格式化输出
+
+```java
+String pretty = objectMapper.writerWithDefaultPrettyPrinter()
+                            .writeValueAsString(person);
+System.out.println(pretty);
+/* 输出：
+{
+  "name" : "aLang",
+  "age" : 27,
+  "skillList" : [ "java", "c++" ]
+}
+*/
+```
+
+---
+
+## 常用注解
+
+### @JsonProperty
+
+映射 JSON 字段名与 Java 字段名之间的关系：
+
+```java
+public class User {
+    @JsonProperty("user_name")
+    private String userName;
+
+    @JsonProperty("user_age")
+    private Integer userAge;
+}
+// 序列化后：{"user_name":"aLang","user_age":27}
+```
+
+### @JsonIgnore
+
+忽略不需要序列化的字段：
+
+```java
+public class User {
+    private String name;
+
+    @JsonIgnore
+    private String password; // 不会出现在 JSON 中
+}
+```
+
+### @JsonAlias
+
+允许反序列化时接受多个字段名（别名）：
+
+```java
+public class Product {
+    @JsonAlias({"product_name", "productName", "title"})
+    private String name;
+}
+// 以下 JSON 都能正确反序列化为 name 字段
+// {"product_name":"手机"}  {"productName":"手机"}  {"title":"手机"}
+```
+
+### @JsonInclude
+
+控制哪些字段参与序列化，常用于排除 `null` 值：
+
+```java
+import com.fasterxml.jackson.annotation.JsonInclude;
+
+@JsonInclude(JsonInclude.Include.NON_NULL)
+public class User {
+    private String name;
+    private String email; // 若为 null，不出现在 JSON 中
+}
+```
+
+也可在 `ObjectMapper` 级别全局设置：
+
+```java
+objectMapper.setSerializationInclusion(JsonInclude.Include.NON_NULL);
+```
+
+### @JsonFormat（日期格式化）
+
+```java
+import com.fasterxml.jackson.annotation.JsonFormat;
+import java.util.Date;
+import java.time.LocalDateTime;
+
+public class Order {
+    @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "Asia/Shanghai")
+    private Date createTime;
+
+    @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "Asia/Shanghai")
+    private LocalDateTime updateTime;
+}
+```
+
+### @JsonGetter / @JsonSetter
+
+为方法绑定 JSON 键名：
+
+```java
+public class Cat {
+    private String name;
+
+    @JsonGetter("catName")   // 序列化时使用 "catName"
+    public String getName() { return name; }
+
+    @JsonSetter("catName")   // 反序列化时从 "catName" 读取
+    public void setName(String name) { this.name = name; }
+}
+```
+
+---
+
+## 处理集合类型
+
+### List&lt;T&gt; 与 TypeReference
+
+直接用 `readValue(json, List.class)` 会丢失泛型信息，必须使用 `TypeReference`：
+
+```java
+String json = "[{\"name\":\"aLang\"},{\"name\":\"darcy\"}]";
+
+// 正确方式：使用 TypeReference 保留泛型
+List<Person> personList = objectMapper.readValue(
+    json,
+    new TypeReference<List<Person>>() {}
+);
+System.out.println(personList.size()); // 2
+```
+
+### Map&lt;K, V&gt;
+
+```java
+String json = "{\"name\":\"aLang\",\"age\":27}";
+
+Map<String, Object> map = objectMapper.readValue(
+    json,
+    new TypeReference<Map<String, Object>>() {}
+);
+System.out.println(map.get("name")); // aLang
+```
+
+---
+
+## 树模型：JsonNode
+
+当你不想预先定义 Java 类时，可以使用树模型来灵活解析 JSON：
+
+```java
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+
+String json = "{\"name\":\"aLang\",\"age\":27,\"skills\":[\"java\",\"python\"]}";
+
+// 解析为 JsonNode
+JsonNode root = objectMapper.readTree(json);
+
+// 读取字段
+String name = root.get("name").asText(); // aLang
+int age = root.get("age").asInt();       // 27
+
+// 遍历数组
+JsonNode skills = root.get("skills");
+for (JsonNode skill : skills) {
+    System.out.println(skill.asText());
+}
+
+// 动态构建 JSON
+ObjectNode node = objectMapper.createObjectNode();
+node.put("city", "Beijing");
+node.put("code", 100);
+
+ArrayNode array = objectMapper.createArrayNode();
+array.add("java");
+array.add("go");
+node.set("languages", array);
+
+System.out.println(objectMapper.writeValueAsString(node));
+// {"city":"Beijing","code":100,"languages":["java","go"]}
+```
+
+---
+
+## 日期时间处理（JavaTimeModule）
+
+处理 `LocalDateTime`、`LocalDate` 等 Java 8 日期类型，需要注册 `JavaTimeModule`：
+
+```java
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import com.fasterxml.jackson.databind.SerializationFeature;
+
+ObjectMapper mapper = new ObjectMapper();
+mapper.registerModule(new JavaTimeModule());
+// 禁止将日期序列化为时间戳
+mapper.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+
+LocalDateTime now = LocalDateTime.now();
+String json = mapper.writeValueAsString(now);
+// 输出类似："2024-01-15T10:30:00"
+```
+
+或者使用 `findAndRegisterModules()` 自动注册所有 classpath 上的模块：
+
+```java
+ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+```
+
+---
+
+## 自定义序列化器与反序列化器
+
+当默认的序列化行为不满足需求时，可以编写自定义实现：
+
+```java
+import com.fasterxml.jackson.core.*;
+import com.fasterxml.jackson.databind.*;
+
+// 自定义序列化器：将 Money 对象序列化为 "100.00 CNY" 格式
+public class MoneySerializer extends JsonSerializer<Money> {
+    @Override
+    public void serialize(Money value, JsonGenerator gen,
+                          SerializerProvider provider) throws IOException {
+        gen.writeString(value.getAmount() + " " + value.getCurrency());
+    }
+}
+
+// 自定义反序列化器
+public class MoneyDeserializer extends JsonDeserializer<Money> {
+    @Override
+    public Money deserialize(JsonParser p, DeserializationContext ctx)
+            throws IOException {
+        String text = p.getText(); // "100.00 CNY"
+        String[] parts = text.split(" ");
+        return new Money(new BigDecimal(parts[0]), parts[1]);
+    }
+}
+
+// 在字段上使用
+public class Order {
+    @JsonSerialize(using = MoneySerializer.class)
+    @JsonDeserialize(using = MoneyDeserializer.class)
+    private Money totalAmount;
+}
+```
+
+也可以通过 `SimpleModule` 全局注册：
+
+```java
+SimpleModule module = new SimpleModule();
+module.addSerializer(Money.class, new MoneySerializer());
+module.addDeserializer(Money.class, new MoneyDeserializer());
+objectMapper.registerModule(module);
+```
+
+---
+
+## ObjectMapper 配置
+
+### 忽略未知字段
+
+当 JSON 中存在 Java 类没有的字段时，默认会抛出 `UnrecognizedPropertyException`。通过以下配置忽略它：
+
+```java
+// 方式一：全局配置
+objectMapper.configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+
+// 方式二：类级别注解
+@JsonIgnoreProperties(ignoreUnknown = true)
+public class Person { ... }
+```
+
+### 常用配置汇总
+
+```java
+ObjectMapper mapper = new ObjectMapper();
+
+// 忽略未知字段
+mapper.configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+
+// 允许注释（非标准 JSON）
+mapper.configure(JsonParser.Feature.ALLOW_COMMENTS, true);
+
+// 排除 null 值
+mapper.setSerializationInclusion(JsonInclude.Include.NON_NULL);
+
+// 日期不序列化为时间戳
+mapper.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+
+// 注册 Java 8 日期模块
+mapper.registerModule(new JavaTimeModule());
+```
+
+---
+
+## 小结
+
+<CardGroup cols={2}>
+  <Card title="核心 API" icon="code">
+    `writeValueAsString()` 序列化，`readValue()` 反序列化，`readTree()` 解析为树模型
+  </Card>
+  <Card title="常用注解" icon="tag">
+    `@JsonProperty`、`@JsonIgnore`、`@JsonAlias`、`@JsonFormat`、`@JsonInclude`
+  </Card>
+  <Card title="集合处理" icon="list">
+    必须使用 `TypeReference<List<T>>` 和 `TypeReference<Map<K,V>>` 保留泛型信息
+  </Card>
+  <Card title="扩展能力" icon="puzzle-piece">
+    自定义 `JsonSerializer` / `JsonDeserializer`，通过 `SimpleModule` 注册
+  </Card>
+</CardGroup>
+
+<Tip>
+在 Spring Boot 项目中，`ObjectMapper` 已由框架自动配置好。你可以直接注入 `@Autowired ObjectMapper objectMapper` 使用，或通过 `application.yml` 中的 `spring.jackson.*` 属性进行定制。
+</Tip>

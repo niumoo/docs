@@ -1,0 +1,421 @@
+---
+title: "Spring Boot 拦截器、过滤器与 Servlet 三大组件"
+sidebarTitle: "拦截器"
+description: "全面讲解 Spring Boot 中 Filter 过滤器、HandlerInterceptor 拦截器、Listener 监听器的使用方式，以及 CORS 跨域配置最佳实践。"
+---
+
+在 Web 应用开发中，你经常需要在请求到达业务逻辑之前或之后，执行一些通用操作——比如打印请求日志、校验登录状态、统计接口耗时、处理跨域请求等。Spring Boot 提供了三种机制来处理这类横切关注点：**Filter（过滤器）**、**HandlerInterceptor（拦截器）** 和 **Listener（监听器）**。理解三者的区别和适用场景，是写出高质量 Web 应用的关键。
+
+## Filter（过滤器）
+
+Filter 是 Servlet 规范中定义的组件，作用于 Servlet 容器层，可以拦截所有进入应用的 HTTP 请求，包括静态资源请求。
+
+### 实现方式
+
+```java
+package com.wdbyte.filter;
+
+import jakarta.servlet.*;
+import jakarta.servlet.annotation.WebFilter;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.IOException;
+
+/**
+ * 请求日志过滤器：记录每次请求的基本信息
+ *
+ * @WebFilter 直接注册（需要在启动类添加 @ServletComponentScan）
+ */
+@WebFilter(urlPatterns = "/*", filterName = "requestLoggingFilter")
+public class RequestLoggingFilter implements Filter {
+
+    private static final Logger log = LoggerFactory.getLogger(RequestLoggingFilter.class);
+
+    @Override
+    public void init(FilterConfig filterConfig) {
+        log.info("RequestLoggingFilter 初始化");
+    }
+
+    @Override
+    public void doFilter(ServletRequest request, ServletResponse response,
+                         FilterChain chain) throws IOException, ServletException {
+
+        HttpServletRequest req = (HttpServletRequest) request;
+        HttpServletResponse resp = (HttpServletResponse) response;
+
+        long startTime = System.currentTimeMillis();
+        String uri = req.getRequestURI();
+        String method = req.getMethod();
+
+        log.info("→ {} {}", method, uri);
+
+        // 放行请求，执行后续过滤器和 Servlet
+        chain.doFilter(request, response);
+
+        long elapsed = System.currentTimeMillis() - startTime;
+        log.info("← {} {} | status={} | {}ms",
+            method, uri, resp.getStatus(), elapsed);
+    }
+
+    @Override
+    public void destroy() {
+        log.info("RequestLoggingFilter 销毁");
+    }
+}
+```
+
+在启动类上添加 `@ServletComponentScan` 以扫描 `@WebFilter`：
+
+```java
+@SpringBootApplication
+@ServletComponentScan   // 扫描 @WebFilter、@WebServlet、@WebListener
+public class SpringBootApp {
+    public static void main(String[] args) {
+        SpringApplication.run(SpringBootApp.class, args);
+    }
+}
+```
+
+### 使用 FilterRegistrationBean 注册（推荐）
+
+`FilterRegistrationBean` 更灵活，无需 `@ServletComponentScan`，还可以精确控制过滤顺序：
+
+```java
+package com.wdbyte.config;
+
+import com.wdbyte.filter.RequestLoggingFilter;
+import com.wdbyte.filter.AuthFilter;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+
+@Configuration
+public class FilterConfig {
+
+    /**
+     * 注册请求日志过滤器，order 越小优先级越高
+     */
+    @Bean
+    public FilterRegistrationBean<RequestLoggingFilter> loggingFilter() {
+        FilterRegistrationBean<RequestLoggingFilter> bean =
+            new FilterRegistrationBean<>(new RequestLoggingFilter());
+        bean.addUrlPatterns("/*");
+        bean.setOrder(1);    // 最高优先级
+        bean.setName("requestLoggingFilter");
+        return bean;
+    }
+
+    /**
+     * 注册认证过滤器，只拦截 /api/** 路径
+     */
+    @Bean
+    public FilterRegistrationBean<AuthFilter> authFilter() {
+        FilterRegistrationBean<AuthFilter> bean =
+            new FilterRegistrationBean<>(new AuthFilter());
+        bean.addUrlPatterns("/api/*");
+        bean.setOrder(2);
+        return bean;
+    }
+}
+```
+
+## HandlerInterceptor（拦截器）
+
+HandlerInterceptor 是 Spring MVC 层的组件，只能拦截经过 `DispatcherServlet` 的请求（即 Controller 处理的请求），不拦截静态资源。它提供了三个拦截点，适合处理业务相关的横切逻辑。
+
+### 三个拦截方法
+
+| 方法 | 执行时机 | 返回值含义 |
+|------|----------|------------|
+| `preHandle` | Controller 执行**前** | `true`=放行，`false`=中断请求 |
+| `postHandle` | Controller 执行**后**，视图渲染**前** | void |
+| `afterCompletion` | 视图渲染**后**，请求完成 | void，适合资源清理 |
+
+### 完整示例：接口耗时统计拦截器
+
+```java
+package com.wdbyte.interceptor;
+
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Component;
+import org.springframework.web.servlet.HandlerInterceptor;
+import org.springframework.web.servlet.ModelAndView;
+
+/**
+ * 请求耗时统计拦截器
+ * 在 preHandle 中记录开始时间，在 afterCompletion 中计算耗时
+ */
+@Component
+public class TimingInterceptor implements HandlerInterceptor {
+
+    private static final Logger log = LoggerFactory.getLogger(TimingInterceptor.class);
+
+    // 使用 ThreadLocal 确保每个请求的时间独立存储（线程安全）
+    private static final ThreadLocal<Long> START_TIME = new ThreadLocal<>();
+
+    @Override
+    public boolean preHandle(HttpServletRequest request,
+                             HttpServletResponse response,
+                             Object handler) throws Exception {
+        START_TIME.set(System.currentTimeMillis());
+        log.debug("→ 开始处理: {} {}", request.getMethod(), request.getRequestURI());
+        return true; // 返回 true 继续执行，返回 false 中断请求
+    }
+
+    @Override
+    public void postHandle(HttpServletRequest request,
+                           HttpServletResponse response,
+                           Object handler,
+                           ModelAndView modelAndView) throws Exception {
+        // Controller 执行完毕，此时可以向 ModelAndView 追加公共数据
+        // REST API 场景通常不需要此方法
+    }
+
+    @Override
+    public void afterCompletion(HttpServletRequest request,
+                                HttpServletResponse response,
+                                Object handler,
+                                Exception ex) throws Exception {
+        long elapsed = System.currentTimeMillis() - START_TIME.get();
+        // 清理 ThreadLocal，防止内存泄漏
+        START_TIME.remove();
+
+        if (ex != null) {
+            log.warn("✗ {} {} | {}ms | 异常: {}",
+                request.getMethod(), request.getRequestURI(), elapsed, ex.getMessage());
+        } else {
+            log.info("✓ {} {} | status={} | {}ms",
+                request.getMethod(), request.getRequestURI(),
+                response.getStatus(), elapsed);
+        }
+    }
+}
+```
+
+### 注册拦截器
+
+通过实现 `WebMvcConfigurer` 注册拦截器：
+
+```java
+package com.wdbyte.config;
+
+import com.wdbyte.interceptor.TimingInterceptor;
+import com.wdbyte.interceptor.AuthInterceptor;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
+import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
+
+@Configuration
+public class WebMvcConfig implements WebMvcConfigurer {
+
+    @Autowired
+    private TimingInterceptor timingInterceptor;
+
+    @Autowired
+    private AuthInterceptor authInterceptor;
+
+    @Override
+    public void addInterceptors(InterceptorRegistry registry) {
+        // 注册耗时统计拦截器，拦截所有请求
+        registry.addInterceptor(timingInterceptor)
+                .addPathPatterns("/**")
+                .order(1);
+
+        // 注册认证拦截器，只拦截 /api/** 路径，排除登录接口
+        registry.addInterceptor(authInterceptor)
+                .addPathPatterns("/api/**")
+                .excludePathPatterns("/api/auth/login", "/api/auth/register")
+                .order(2);
+    }
+}
+```
+
+### Token 认证拦截器示例
+
+```java
+package com.wdbyte.interceptor;
+
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Component;
+import org.springframework.web.servlet.HandlerInterceptor;
+
+@Component
+public class AuthInterceptor implements HandlerInterceptor {
+
+    private static final String TOKEN_HEADER = "Authorization";
+    private static final String TOKEN_PREFIX = "Bearer ";
+
+    @Override
+    public boolean preHandle(HttpServletRequest request,
+                             HttpServletResponse response,
+                             Object handler) throws Exception {
+
+        String authHeader = request.getHeader(TOKEN_HEADER);
+
+        if (authHeader == null || !authHeader.startsWith(TOKEN_PREFIX)) {
+            response.setStatus(HttpStatus.UNAUTHORIZED.value());
+            response.setContentType("application/json;charset=UTF-8");
+            response.getWriter().write("{\"code\":401,\"message\":\"未提供有效的认证令牌\"}");
+            return false;  // 中断请求，不继续执行 Controller
+        }
+
+        String token = authHeader.substring(TOKEN_PREFIX.length());
+        // TODO: 调用 TokenService 验证 token 有效性，并将用户信息放入请求属性
+        // UserInfo userInfo = tokenService.validate(token);
+        // request.setAttribute("currentUser", userInfo);
+
+        return true;
+    }
+}
+```
+
+## Filter vs HandlerInterceptor 对比
+
+| 特性 | Filter | HandlerInterceptor |
+|------|--------|-------------------|
+| 规范 | Servlet 规范 | Spring MVC |
+| 拦截范围 | 所有请求（含静态资源） | 仅 Controller 请求 |
+| 执行位置 | DispatcherServlet **之前** | DispatcherServlet **之后** |
+| 访问 Spring Bean | 麻烦（需手动获取） | 直接 `@Autowired` 注入 |
+| 拦截点 | `doFilter`（单一） | `preHandle`/`postHandle`/`afterCompletion` |
+| 适用场景 | 字符编码、CORS、安全头 | 登录校验、权限控制、日志 |
+| 请求中断 | 不调用 `chain.doFilter` | `preHandle` 返回 `false` |
+
+## Listener（监听器）
+
+监听器用于响应应用生命周期事件和 HTTP 会话事件。
+
+```java
+package com.wdbyte.listener;
+
+import jakarta.servlet.ServletContextEvent;
+import jakarta.servlet.ServletContextListener;
+import jakarta.servlet.annotation.WebListener;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * Servlet 上下文监听器：监听应用启动和关闭事件
+ */
+@WebListener
+public class AppStartupListener implements ServletContextListener {
+
+    private static final Logger log = LoggerFactory.getLogger(AppStartupListener.class);
+
+    @Override
+    public void contextInitialized(ServletContextEvent sce) {
+        log.info("✅ 应用启动完成，上下文路径: {}",
+            sce.getServletContext().getContextPath());
+        // 可以在此处执行初始化操作，如加载缓存数据
+    }
+
+    @Override
+    public void contextDestroyed(ServletContextEvent sce) {
+        log.info("🛑 应用正在关闭，释放资源...");
+        // 可以在此处执行清理操作
+    }
+}
+```
+
+在 Spring 应用中，更推荐使用 `ApplicationListener` 监听 Spring 事件：
+
+```java
+package com.wdbyte.listener;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.ApplicationListener;
+import org.springframework.stereotype.Component;
+
+/**
+ * Spring 应用就绪事件监听器
+ * ApplicationReadyEvent 在应用完全启动、可以接收请求时触发
+ */
+@Component
+public class ApplicationReadyListener implements ApplicationListener<ApplicationReadyEvent> {
+
+    private static final Logger log = LoggerFactory.getLogger(ApplicationReadyListener.class);
+
+    @Override
+    public void onApplicationEvent(ApplicationReadyEvent event) {
+        log.info("🚀 应用已就绪，开始接受请求！");
+        // 可以在此处执行只需运行一次的初始化逻辑
+    }
+}
+```
+
+## CORS 跨域配置
+
+跨域（CORS）是前后端分离项目中的常见问题。Spring Boot 提供了多种配置方式：
+
+### 方式一：@CrossOrigin 注解（精细控制）
+
+```java
+@RestController
+@RequestMapping("/api")
+@CrossOrigin(origins = "https://www.wdbyte.com", maxAge = 3600)
+public class ApiController {
+
+    // 也可以在方法级别单独配置
+    @CrossOrigin(origins = "*")
+    @GetMapping("/public")
+    public String publicApi() {
+        return "公开接口";
+    }
+}
+```
+
+### 方式二：全局 WebMvcConfigurer 配置（推荐）
+
+```java
+@Configuration
+public class WebMvcConfig implements WebMvcConfigurer {
+
+    @Override
+    public void addCorsMappings(CorsRegistry registry) {
+        registry.addMapping("/api/**")
+                .allowedOriginPatterns("https://*.wdbyte.com", "http://localhost:[*]")
+                .allowedMethods("GET", "POST", "PUT", "DELETE", "OPTIONS")
+                .allowedHeaders("*")
+                .allowCredentials(true)   // 允许携带 Cookie
+                .maxAge(3600);            // 预检请求缓存时间（秒）
+    }
+}
+```
+
+### 方式三：CorsFilter Bean（最底层，适合需要在 Filter 层处理的场景）
+
+```java
+@Configuration
+public class CorsConfig {
+
+    @Bean
+    public CorsFilter corsFilter() {
+        CorsConfiguration config = new CorsConfiguration();
+        config.addAllowedOriginPattern("*");
+        config.addAllowedHeader("*");
+        config.addAllowedMethod("*");
+        config.setAllowCredentials(true);
+        config.setMaxAge(3600L);
+
+        UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
+        source.registerCorsConfiguration("/**", config);
+
+        return new CorsFilter(source);
+    }
+}
+```
+
+<Warning>
+当 `allowCredentials` 为 `true` 时，`allowedOriginPatterns` **不能设置为 `*`**，必须指定具体的域名模式，否则浏览器会报错。
+</Warning>

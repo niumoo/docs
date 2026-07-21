@@ -1,0 +1,322 @@
+---
+title: "Apache HttpClient 5 使用教程：发送 HTTP 请求"
+sidebarTitle: "HttpClient 5"
+description: "学习 Apache HttpClient 5 发送 GET/POST 请求、表单提交、连接池配置、超时设置、HTTPS 与异步请求，附完整 Java 代码示例。"
+---
+
+Apache HttpClient 5 是 Java 生态中最成熟的 HTTP 客户端库之一，功能强大，支持同步、异步、连接池等高级特性。相较于 Java 11 内置的 `HttpClient`，它在连接池管理、拦截器、重试策略等方面提供了更丰富的企业级功能。
+
+## 添加依赖
+
+```xml pom.xml
+<dependency>
+    <groupId>org.apache.httpcomponents.client5</groupId>
+    <artifactId>httpclient5</artifactId>
+    <version>5.2.1</version>
+</dependency>
+```
+
+---
+
+## GET 请求
+
+最简单的用法：通过 `HttpClients.createDefault()` 创建客户端，发送 GET 请求并读取响应体。
+
+```java
+import org.apache.hc.client5.http.classic.methods.HttpGet;
+import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
+import org.apache.hc.client5.http.impl.classic.CloseableHttpResponse;
+import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.apache.hc.core5.http.HttpEntity;
+import org.apache.hc.core5.http.io.entity.EntityUtils;
+
+public static String get(String url) {
+    HttpGet httpGet = new HttpGet(url);
+
+    // try-with-resources 确保连接自动关闭
+    try (CloseableHttpClient httpclient = HttpClients.createDefault();
+         CloseableHttpResponse response = httpclient.execute(httpGet)) {
+
+        // 读取状态码
+        System.out.println(response.getCode());         // 200
+        System.out.println(response.getReasonPhrase()); // OK
+
+        // 读取响应体
+        HttpEntity entity = response.getEntity();
+        return EntityUtils.toString(entity, StandardCharsets.UTF_8);
+
+    } catch (IOException | ParseException e) {
+        throw new RuntimeException("HTTP GET 请求失败", e);
+    }
+}
+```
+
+### 携带请求参数
+
+```java
+import org.apache.hc.core5.net.URIBuilder;
+
+URI uri = new URIBuilder("https://api.example.com/users")
+    .addParameter("page", "1")
+    .addParameter("size", "10")
+    .build();
+HttpGet httpGet = new HttpGet(uri);
+```
+
+---
+
+## POST 请求
+
+### POST JSON 请求体
+
+```java
+import org.apache.hc.client5.http.classic.methods.HttpPost;
+import org.apache.hc.core5.http.ContentType;
+import org.apache.hc.core5.http.io.entity.StringEntity;
+
+public static String postJson(String url, String jsonBody) {
+    HttpPost httpPost = new HttpPost(url);
+
+    // 设置 JSON 请求体
+    StringEntity entity = new StringEntity(jsonBody, ContentType.APPLICATION_JSON);
+    httpPost.setEntity(entity);
+
+    // 自定义请求头
+    httpPost.setHeader("Authorization", "Bearer your-token");
+    httpPost.setHeader("X-Request-ID", UUID.randomUUID().toString());
+
+    try (CloseableHttpClient httpclient = HttpClients.createDefault();
+         CloseableHttpResponse response = httpclient.execute(httpPost)) {
+
+        int statusCode = response.getCode();
+        String responseBody = EntityUtils.toString(response.getEntity(),
+            StandardCharsets.UTF_8);
+
+        System.out.println("状态码：" + statusCode);
+        System.out.println("响应体：" + responseBody);
+        return responseBody;
+
+    } catch (IOException | ParseException e) {
+        throw new RuntimeException("POST 请求失败", e);
+    }
+}
+
+// 调用示例
+String json = "{\"name\":\"aLang\",\"age\":27}";
+postJson("https://httpbin.org/post", json);
+```
+
+### POST 表单提交
+
+```java
+import org.apache.hc.client5.http.entity.UrlEncodedFormEntity;
+import org.apache.hc.core5.http.NameValuePair;
+import org.apache.hc.core5.http.message.BasicNameValuePair;
+
+public static String postForm(String url) {
+    HttpPost httpPost = new HttpPost(url);
+
+    // 构建表单参数
+    List<NameValuePair> params = new ArrayList<>();
+    params.add(new BasicNameValuePair("username", "aLang"));
+    params.add(new BasicNameValuePair("password", "secret"));
+    httpPost.setEntity(new UrlEncodedFormEntity(params, StandardCharsets.UTF_8));
+
+    try (CloseableHttpClient httpclient = HttpClients.createDefault();
+         CloseableHttpResponse response = httpclient.execute(httpPost)) {
+
+        System.out.println("状态码：" + response.getCode());
+        return EntityUtils.toString(response.getEntity(), StandardCharsets.UTF_8);
+
+    } catch (IOException | ParseException e) {
+        throw new RuntimeException(e);
+    }
+}
+```
+
+---
+
+## 连接池配置
+
+默认情况下每次请求都会创建新连接，对于高并发场景，应使用连接池复用连接：
+
+```java
+import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManager;
+
+// 创建连接池管理器
+PoolingHttpClientConnectionManager connManager =
+    new PoolingHttpClientConnectionManager();
+connManager.setMaxTotal(200);          // 连接池最大连接数
+connManager.setDefaultMaxPerRoute(20); // 每个路由（host）最大连接数
+
+// 使用连接池创建 HttpClient
+CloseableHttpClient httpclient = HttpClients.custom()
+    .setConnectionManager(connManager)
+    .build();
+
+// 注意：使用连接池时，httpclient 应作为单例使用，不要每次请求都创建
+```
+
+---
+
+## 超时配置
+
+```java
+import org.apache.hc.client5.http.config.RequestConfig;
+import org.apache.hc.core5.util.Timeout;
+
+RequestConfig requestConfig = RequestConfig.custom()
+    // 从连接池获取连接的超时时间
+    .setConnectionRequestTimeout(Timeout.ofSeconds(5))
+    // 建立 TCP 连接的超时时间
+    .setConnectTimeout(Timeout.ofSeconds(5))
+    // 等待服务器响应的超时时间
+    .setResponseTimeout(Timeout.ofSeconds(30))
+    .build();
+
+CloseableHttpClient httpclient = HttpClients.custom()
+    .setDefaultRequestConfig(requestConfig)
+    .build();
+```
+
+---
+
+## 自定义请求头
+
+```java
+HttpGet httpGet = new HttpGet("https://api.example.com/data");
+
+// 设置单个 Header
+httpGet.setHeader("Authorization", "Bearer eyJhbGciOi...");
+httpGet.setHeader("Accept", "application/json");
+httpGet.setHeader("Accept-Language", "zh-CN");
+
+// 也可以在 HttpClient 级别设置默认 Header（每次请求都带上）
+CloseableHttpClient client = HttpClients.custom()
+    .setDefaultHeaders(Arrays.asList(
+        new BasicHeader("User-Agent", "MyApp/1.0"),
+        new BasicHeader("X-Client-Version", "1.0.0")
+    ))
+    .build();
+```
+
+---
+
+## HTTPS 与自定义 SSL
+
+```java
+import org.apache.hc.client5.http.ssl.SSLConnectionSocketFactory;
+import org.apache.hc.client5.http.ssl.NoopHostnameVerifier;
+import javax.net.ssl.*;
+
+// 信任所有证书（仅用于测试环境，生产环境切勿使用）
+SSLContext sslContext = SSLContextBuilder.create()
+    .loadTrustMaterial(null, (chain, authType) -> true)
+    .build();
+
+SSLConnectionSocketFactory sslSocketFactory =
+    new SSLConnectionSocketFactory(sslContext, NoopHostnameVerifier.INSTANCE);
+
+CloseableHttpClient httpclient = HttpClients.custom()
+    .setConnectionSocketFactory(sslSocketFactory)
+    .build();
+```
+
+---
+
+## 拦截器
+
+拦截器可以在请求发出前或响应到达后统一处理逻辑，适合日志、认证、请求签名等场景：
+
+```java
+CloseableHttpClient httpclient = HttpClients.custom()
+    // 请求拦截器（在请求发出前执行）
+    .addRequestInterceptorFirst((request, entity, context) -> {
+        System.out.println("发出请求：" + request.getMethod()
+            + " " + request.getRequestUri());
+        request.setHeader("X-Timestamp",
+            String.valueOf(System.currentTimeMillis()));
+    })
+    // 响应拦截器（在收到响应后执行）
+    .addResponseInterceptorLast((response, entity, context) -> {
+        System.out.println("收到响应：" + response.getCode());
+    })
+    .build();
+```
+
+---
+
+## 异步请求
+
+当需要非阻塞地发出 HTTP 请求时，使用 `CloseableHttpAsyncClient`：
+
+```java
+import org.apache.hc.client5.http.async.methods.*;
+import org.apache.hc.client5.http.impl.async.CloseableHttpAsyncClient;
+import org.apache.hc.client5.http.impl.async.HttpAsyncClients;
+import org.apache.hc.core5.concurrent.FutureCallback;
+
+// 方式一：Future.get() 阻塞等待结果
+try (CloseableHttpAsyncClient asyncClient = HttpAsyncClients.createDefault()) {
+    asyncClient.start();
+
+    SimpleHttpRequest request = SimpleHttpRequests.get("https://httpbin.org/get");
+    Future<SimpleHttpResponse> future = asyncClient.execute(request, null);
+
+    SimpleHttpResponse response = future.get(); // 阻塞直到完成
+    System.out.println("状态码：" + response.getCode());
+}
+
+// 方式二：回调（真正非阻塞）
+try (CloseableHttpAsyncClient asyncClient = HttpAsyncClients.createDefault()) {
+    asyncClient.start();
+
+    CountDownLatch latch = new CountDownLatch(1);
+    SimpleHttpRequest request = SimpleHttpRequests.get("https://httpbin.org/get");
+
+    asyncClient.execute(request, new FutureCallback<SimpleHttpResponse>() {
+        @Override
+        public void completed(SimpleHttpResponse response) {
+            System.out.println("成功：" + response.getCode());
+            latch.countDown();
+        }
+
+        @Override
+        public void failed(Exception ex) {
+            System.out.println("失败：" + ex.getMessage());
+            latch.countDown();
+        }
+
+        @Override
+        public void cancelled() {
+            System.out.println("请求被取消");
+            latch.countDown();
+        }
+    });
+
+    latch.await(); // 等待回调完成
+}
+```
+
+---
+
+## 与 Java 11 HttpClient 对比
+
+<Note>
+Java 11 起内置了 `java.net.http.HttpClient`，对于简单场景已经足够。以下是两者的对比，帮助你选择合适的工具。
+</Note>
+
+| 特性 | Apache HttpClient 5 | Java 11 HttpClient |
+|------|--------------------|--------------------|
+| 连接池 | ✅ 功能完善 | ✅ 内置 |
+| 异步支持 | ✅ 支持 | ✅ 原生支持 |
+| 超时配置 | ✅ 细粒度 | ✅ 支持 |
+| 拦截器 | ✅ 灵活 | ❌ 不支持 |
+| 重试策略 | ✅ 内置 | ❌ 需自行实现 |
+| HTTP/2 | ✅ 支持 | ✅ 原生支持 |
+| Cookie 管理 | ✅ 完善 | ⚠️ 有限 |
+| 生态成熟度 | 非常成熟 | 较新 |
+
+<Tip>
+新项目且不需要复杂拦截器/重试逻辑时，可以直接用 Java 11 `HttpClient`。老项目迁移或需要企业级特性（如连接池精细控制、重试、拦截器）时，推荐 Apache HttpClient 5。
+</Tip>

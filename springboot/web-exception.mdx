@@ -1,0 +1,404 @@
+---
+title: "Spring Boot 全局异常处理：@ControllerAdvice 详解"
+sidebarTitle: "异常处理"
+description: "从 Spring Boot 默认错误处理机制出发，深入讲解 @ControllerAdvice 全局异常捕获、统一错误响应结构、自定义错误页的完整方案。"
+---
+
+良好的异常处理是 API 设计的重要组成部分。当接口发生错误时，客户端需要得到一个结构一致、信息清晰的错误响应，而不是 Spring Boot 默认的 Whitelabel Error Page 或一堆堆栈信息。本文将带你从 Spring Boot 的默认错误处理机制出发，一步步构建一套完善的全局异常处理体系。
+
+## Spring Boot 默认错误处理
+
+当应用抛出异常时，Spring Boot 默认会将请求转发到 `/error` 端点，由 `BasicErrorController` 处理。根据请求的 `Accept` 头，它会返回：
+
+- 浏览器请求 → Whitelabel Error Page（HTML）
+- API 请求（`Accept: application/json`） → JSON 错误信息
+
+默认 JSON 错误响应格式：
+
+```json
+{
+    "timestamp": "2024-01-15T08:30:00.000+00:00",
+    "status": 500,
+    "error": "Internal Server Error",
+    "path": "/api/users/999"
+}
+```
+
+这个格式虽然可用，但字段不够丰富，且与自定义业务错误码不兼容。我们需要统一替换它。
+
+## 统一错误响应结构
+
+首先定义一个统一的错误响应 DTO：
+
+```java
+package com.wdbyte.exception;
+
+import com.fasterxml.jackson.annotation.JsonFormat;
+import java.time.LocalDateTime;
+
+/**
+ * 统一 API 错误响应体
+ */
+public class ApiError {
+
+    /** 业务错误码（非 HTTP 状态码） */
+    private int code;
+
+    /** 错误描述信息 */
+    private String message;
+
+    /** 请求路径 */
+    private String path;
+
+    /** 错误发生时间 */
+    @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
+    private LocalDateTime timestamp;
+
+    /** 详细信息（可选，调试时使用） */
+    private Object detail;
+
+    private ApiError() {}
+
+    public static ApiError of(int code, String message, String path) {
+        ApiError error = new ApiError();
+        error.code = code;
+        error.message = message;
+        error.path = path;
+        error.timestamp = LocalDateTime.now();
+        return error;
+    }
+
+    public static ApiError of(int code, String message, String path, Object detail) {
+        ApiError error = of(code, message, path);
+        error.detail = detail;
+        return error;
+    }
+
+    // Getter
+    public int getCode() { return code; }
+    public String getMessage() { return message; }
+    public String getPath() { return path; }
+    public LocalDateTime getTimestamp() { return timestamp; }
+    public Object getDetail() { return detail; }
+}
+```
+
+## 自定义业务异常
+
+定义应用专属的异常类体系：
+
+```java
+package com.wdbyte.exception;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.ResponseStatus;
+
+/**
+ * 业务异常基类
+ */
+public class BusinessException extends RuntimeException {
+
+    private final int code;
+
+    public BusinessException(int code, String message) {
+        super(message);
+        this.code = code;
+    }
+
+    public int getCode() { return code; }
+}
+```
+
+```java
+package com.wdbyte.exception;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.ResponseStatus;
+
+/**
+ * 资源不存在异常
+ * @ResponseStatus 注解指定 HTTP 状态码（当没有 @ControllerAdvice 捕获时使用）
+ */
+@ResponseStatus(HttpStatus.NOT_FOUND)
+public class ResourceNotFoundException extends BusinessException {
+
+    public ResourceNotFoundException(String resourceName, Object id) {
+        super(404, String.format("%s [id=%s] 不存在", resourceName, id));
+    }
+}
+```
+
+```java
+package com.wdbyte.exception;
+
+/**
+ * 权限不足异常
+ */
+public class AccessDeniedException extends BusinessException {
+
+    public AccessDeniedException(String operation) {
+        super(403, "无权执行操作: " + operation);
+    }
+}
+```
+
+## @ControllerAdvice 全局异常处理
+
+`@ControllerAdvice` + `@ExceptionHandler` 是 Spring MVC 提供的全局异常处理机制，它能捕获所有 Controller 层抛出的异常：
+
+```java
+package com.wdbyte.exception;
+
+import jakarta.servlet.http.HttpServletRequest;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.validation.FieldError;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+
+import java.util.HashMap;
+import java.util.Map;
+
+/**
+ * 全局异常处理器
+ *
+ * @RestControllerAdvice = @ControllerAdvice + @ResponseBody
+ * 适合 REST API 场景，所有 @ExceptionHandler 方法都自动序列化为 JSON
+ */
+@RestControllerAdvice
+public class GlobalExceptionHandler {
+
+    private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+    /**
+     * 处理自定义业务异常
+     */
+    @ExceptionHandler(BusinessException.class)
+    public ResponseEntity<ApiError> handleBusinessException(
+            BusinessException ex, HttpServletRequest request) {
+
+        log.warn("业务异常: {} | path={}", ex.getMessage(), request.getRequestURI());
+
+        ApiError error = ApiError.of(ex.getCode(), ex.getMessage(), request.getRequestURI());
+        // 根据错误码决定 HTTP 状态码
+        HttpStatus status = ex.getCode() == 404 ? HttpStatus.NOT_FOUND :
+                            ex.getCode() == 403 ? HttpStatus.FORBIDDEN :
+                            HttpStatus.BAD_REQUEST;
+        return ResponseEntity.status(status).body(error);
+    }
+
+    /**
+     * 处理参数校验失败异常（@Valid 触发）
+     * 将所有字段错误聚合后返回
+     */
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    public ResponseEntity<ApiError> handleValidationException(
+            MethodArgumentNotValidException ex, HttpServletRequest request) {
+
+        // 收集所有字段的校验错误
+        Map<String, String> fieldErrors = new HashMap<>();
+        for (FieldError fieldError : ex.getBindingResult().getFieldErrors()) {
+            fieldErrors.put(fieldError.getField(), fieldError.getDefaultMessage());
+        }
+
+        log.warn("参数校验失败: {} | path={}", fieldErrors, request.getRequestURI());
+
+        ApiError error = ApiError.of(
+            400,
+            "请求参数校验失败，请检查输入",
+            request.getRequestURI(),
+            fieldErrors   // 将字段错误详情放入 detail 字段
+        );
+        return ResponseEntity.badRequest().body(error);
+    }
+
+    /**
+     * 处理请求体解析失败（JSON 格式错误、缺少必填字段等）
+     */
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<ApiError> handleMessageNotReadable(
+            HttpMessageNotReadableException ex, HttpServletRequest request) {
+
+        log.warn("请求体解析失败: {} | path={}", ex.getMessage(), request.getRequestURI());
+
+        ApiError error = ApiError.of(400, "请求体格式错误或缺少必填字段", request.getRequestURI());
+        return ResponseEntity.badRequest().body(error);
+    }
+
+    /**
+     * 处理路径参数类型不匹配（如 /users/abc，但期望 Long 类型）
+     */
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<ApiError> handleTypeMismatch(
+            MethodArgumentTypeMismatchException ex, HttpServletRequest request) {
+
+        String message = String.format("参数 '%s' 的值 '%s' 类型不匹配，期望类型: %s",
+            ex.getName(), ex.getValue(),
+            ex.getRequiredType() != null ? ex.getRequiredType().getSimpleName() : "未知");
+
+        ApiError error = ApiError.of(400, message, request.getRequestURI());
+        return ResponseEntity.badRequest().body(error);
+    }
+
+    /**
+     * 兜底处理：捕获所有未被上面处理的异常
+     * 生产环境不要将异常详情暴露给客户端！
+     */
+    @ExceptionHandler(Exception.class)
+    public ResponseEntity<ApiError> handleGenericException(
+            Exception ex, HttpServletRequest request) {
+
+        // 记录完整堆栈到日志（便于排查）
+        log.error("未处理的异常: {} | path={}", ex.getMessage(), request.getRequestURI(), ex);
+
+        ApiError error = ApiError.of(
+            500,
+            "服务器内部错误，请稍后重试",
+            request.getRequestURI()
+            // 注意：生产环境不要把 ex.getMessage() 放入响应
+        );
+        return ResponseEntity.internalServerError().body(error);
+    }
+}
+```
+
+## 控制器中使用示例
+
+```java
+package com.wdbyte.controller;
+
+import com.wdbyte.exception.ResourceNotFoundException;
+import com.wdbyte.model.User;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Email;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/api/users")
+public class UserController {
+
+    @GetMapping("/{id}")
+    public User getUser(@PathVariable Long id) {
+        // 模拟查询：找不到时抛出自定义异常
+        if (id > 100) {
+            throw new ResourceNotFoundException("User", id);
+        }
+        return new User(id, "张三", "zhangsan@wdbyte.com", true);
+    }
+
+    @PostMapping
+    public User createUser(@Valid @RequestBody CreateUserRequest request) {
+        // @Valid 会触发参数校验，失败时自动抛出 MethodArgumentNotValidException
+        return new User(1L, request.getName(), request.getEmail(), true);
+    }
+
+    // 请求体 DTO，带校验注解
+    public static class CreateUserRequest {
+
+        @NotBlank(message = "用户名不能为空")
+        @Size(min = 2, max = 20, message = "用户名长度必须在 2-20 个字符之间")
+        private String name;
+
+        @NotBlank(message = "邮箱不能为空")
+        @Email(message = "邮箱格式不正确")
+        private String email;
+
+        public String getName() { return name; }
+        public void setName(String name) { this.name = name; }
+        public String getEmail() { return email; }
+        public void setEmail(String email) { this.email = email; }
+    }
+}
+```
+
+**错误响应示例：**
+
+```json
+// GET /api/users/999 → 404 Not Found
+{
+    "code": 404,
+    "message": "User [id=999] 不存在",
+    "path": "/api/users/999",
+    "timestamp": "2024-01-15 10:30:00",
+    "detail": null
+}
+
+// POST /api/users（name 为空）→ 400 Bad Request
+{
+    "code": 400,
+    "message": "请求参数校验失败，请检查输入",
+    "path": "/api/users",
+    "timestamp": "2024-01-15 10:30:00",
+    "detail": {
+        "name": "用户名不能为空",
+        "email": "邮箱格式不正确"
+    }
+}
+```
+
+## 完全自定义 /error 端点
+
+如果需要完全接管 `/error` 端点（处理 Filter 层或非 Controller 层的异常），可以实现 `ErrorController`：
+
+```java
+package com.wdbyte.exception;
+
+import jakarta.servlet.RequestDispatcher;
+import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.boot.web.servlet.error.ErrorController;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * 自定义错误端点，替换 Spring Boot 默认的 BasicErrorController
+ */
+@RestController
+public class CustomErrorController implements ErrorController {
+
+    @RequestMapping("/error")
+    public ResponseEntity<ApiError> handleError(HttpServletRequest request) {
+        // 从请求属性中获取错误信息
+        Integer statusCode = (Integer) request.getAttribute(
+            RequestDispatcher.ERROR_STATUS_CODE);
+        String errorMessage = (String) request.getAttribute(
+            RequestDispatcher.ERROR_MESSAGE);
+        String requestUri = (String) request.getAttribute(
+            RequestDispatcher.ERROR_REQUEST_URI);
+
+        if (statusCode == null) statusCode = 500;
+        if (requestUri == null) requestUri = request.getRequestURI();
+
+        String message = switch (statusCode) {
+            case 404 -> "请求的资源不存在";
+            case 403 -> "无权访问该资源";
+            case 405 -> "不支持的 HTTP 方法";
+            default  -> errorMessage != null ? errorMessage : "服务器内部错误";
+        };
+
+        ApiError error = ApiError.of(statusCode, message, requestUri);
+        return ResponseEntity.status(statusCode).body(error);
+    }
+}
+```
+
+<Note>
+`@ControllerAdvice` 只能捕获经过 Spring MVC `DispatcherServlet` 处理的异常。如果异常发生在 Filter 层，需要通过自定义 `ErrorController` 或在 Filter 中自行处理（直接写入响应）。
+</Note>
+
+<Tip>
+**最佳实践总结：**
+1. 始终返回**统一的 JSON 错误结构**（code、message、path、timestamp）
+2. 区分**业务错误码**（如 40001、40401）和 **HTTP 状态码**，方便前端精细处理
+3. 生产环境**不要把异常堆栈或内部实现细节**暴露给客户端
+4. 用日志记录完整的异常信息，便于排查
+5. 对 `@Valid` 校验失败要返回**具体的字段错误**，帮助前端定位问题
+</Tip>

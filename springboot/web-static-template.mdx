@@ -1,0 +1,333 @@
+---
+title: "Spring Boot Web 开发：静态资源与模板引擎"
+sidebarTitle: "静态资源"
+description: "详解 Spring Boot 静态资源映射规则、Thymeleaf 模板引擎集成、ResourceHandler 自定义以及静态资源缓存控制策略。"
+---
+
+在构建 Web 应用时，你需要同时处理两类内容：静态资源（HTML、CSS、JavaScript、图片等固定文件）和动态页面（由模板引擎根据数据实时渲染）。Spring Boot 对两者都提供了开箱即用的支持——只要把文件放对位置，服务器就能正确提供服务，无需任何额外配置。
+
+## 静态资源
+
+### 默认静态资源目录
+
+Spring Boot 默认会从以下 classpath 路径提供静态资源（优先级从高到低）：
+
+```
+src/main/resources/META-INF/resources/
+src/main/resources/resources/
+src/main/resources/static/          ← 最常用
+src/main/resources/public/
+```
+
+只需将文件放入上述任意目录，Spring Boot 就会自动将其映射到 URL 根路径。例如：
+
+```
+src/main/resources/static/
+├── index.html         →  http://localhost:8080/index.html
+├── css/
+│   └── app.css        →  http://localhost:8080/css/app.css
+├── js/
+│   └── app.js         →  http://localhost:8080/js/app.js
+└── images/
+    └── logo.png       →  http://localhost:8080/images/logo.png
+```
+
+<Note>
+`static/index.html` 会被自动作为欢迎页（Welcome Page），访问 `http://localhost:8080/` 时直接返回该文件。
+</Note>
+
+### 自定义静态资源路径
+
+通过配置文件修改静态资源的 URL 映射前缀或存储位置：
+
+```yaml application.yml
+spring:
+  mvc:
+    # 修改静态资源的 URL 访问前缀（默认 /**）
+    static-path-pattern: /static/**
+  web:
+    resources:
+      # 修改静态资源的物理存储路径（支持多个，逗号分隔）
+      static-locations:
+        - classpath:/static/
+        - classpath:/public/
+        - file:/opt/app/uploads/    # 支持外部文件系统路径
+```
+
+修改后，访问 CSS 文件的 URL 变为 `http://localhost:8080/static/css/app.css`。
+
+### 使用 WebMvcConfigurer 精细控制
+
+对于更复杂的需求，可以实现 `WebMvcConfigurer` 接口：
+
+```java
+package com.wdbyte.config;
+
+import org.springframework.context.annotation.Configuration;
+import org.springframework.web.servlet.config.annotation.ResourceHandlerRegistry;
+import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
+
+@Configuration
+public class WebMvcConfig implements WebMvcConfigurer {
+
+    @Override
+    public void addResourceHandlers(ResourceHandlerRegistry registry) {
+
+        // 映射 /static/** 到 classpath:/static/
+        registry.addResourceHandler("/static/**")
+                .addResourceLocations("classpath:/static/")
+                // 设置浏览器缓存：静态资源缓存 1 年
+                .setCacheControl(
+                    org.springframework.http.CacheControl
+                        .maxAge(365, java.util.concurrent.TimeUnit.DAYS)
+                        .cachePublic()
+                );
+
+        // 映射 /uploads/** 到服务器磁盘目录（用于用户上传文件）
+        registry.addResourceHandler("/uploads/**")
+                .addResourceLocations("file:/opt/app/uploads/")
+                .setCacheControl(
+                    org.springframework.http.CacheControl
+                        .maxAge(7, java.util.concurrent.TimeUnit.DAYS)
+                );
+
+        // 映射 Swagger UI 等第三方静态资源
+        registry.addResourceHandler("/webjars/**")
+                .addResourceLocations("classpath:/META-INF/resources/webjars/");
+    }
+}
+```
+
+### 静态资源缓存控制
+
+```yaml application.yml
+spring:
+  web:
+    resources:
+      # 开启资源版本策略（在文件名中追加内容 hash，实现强缓存）
+      chain:
+        strategy:
+          content:
+            enabled: true
+            paths: /**
+      # 设置 Cache-Control 响应头（单位：秒）
+      cache:
+        period: 31536000    # 1 年
+```
+
+<Tip>
+开启 content hash 策略后，`app.css` 会被处理为 `app-d41d8cd9.css`，文件内容变化时 hash 随之改变，浏览器会自动请求新文件，无需手动清缓存。
+</Tip>
+
+## 模板引擎
+
+当需要根据后端数据动态生成 HTML 页面时，就需要模板引擎。Spring Boot 官方支持 Thymeleaf、FreeMarker、Mustache 等。其中 **Thymeleaf** 是 Spring 生态中最推荐的选择。
+
+### 集成 Thymeleaf
+
+添加依赖：
+
+```xml pom.xml
+<dependency>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-thymeleaf</artifactId>
+</dependency>
+```
+
+Thymeleaf 模板默认从 `src/main/resources/templates/` 目录加载，文件扩展名为 `.html`。
+
+配置项（通常使用默认值即可）：
+
+```yaml application.yml
+spring:
+  thymeleaf:
+    prefix: classpath:/templates/   # 模板文件目录
+    suffix: .html                   # 文件后缀
+    mode: HTML                      # 解析模式
+    encoding: UTF-8
+    cache: false                    # 开发时关闭缓存，生产环境建议改为 true
+```
+
+### Thymeleaf 基本语法
+
+| 语法 | 说明 | 示例 |
+|------|------|------|
+| `th:text` | 替换元素文本内容 | `<span th:text="${user.name}">默认值</span>` |
+| `th:utext` | 输出 HTML（不转义） | `<div th:utext="${htmlContent}"></div>` |
+| `th:href` | 动态链接 | `<a th:href="@{/user/{id}(id=${user.id})}">详情</a>` |
+| `th:src` | 动态图片路径 | `<img th:src="@{/images/logo.png}">` |
+| `th:if` | 条件渲染 | `<div th:if="${user != null}">...</div>` |
+| `th:unless` | 反向条件 | `<div th:unless="${list.empty}">...</div>` |
+| `th:each` | 循环渲染 | `<tr th:each="item : ${list}">...</tr>` |
+| `th:class` | 动态 class | `<div th:class="${active} ? 'active' : ''">` |
+| `th:value` | 表单值 | `<input th:value="${user.email}">` |
+| `${...}` | 变量表达式 | 访问 Model 中的属性 |
+| `@{...}` | URL 表达式 | 生成应用内 URL，自动加 context-path |
+| `#{...}` | 国际化消息 | 从 messages.properties 取值 |
+| `*{...}` | 选择变量表达式 | 在 `th:object` 作用域内简化访问 |
+
+### 完整示例：用户列表页
+
+**Controller：**
+
+```java
+package com.wdbyte.controller;
+
+import com.wdbyte.model.User;
+import org.springframework.stereotype.Controller;
+import org.springframework.ui.Model;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+
+import java.util.List;
+
+// 注意：使用 @Controller 而非 @RestController，返回视图名称
+@Controller
+public class UserController {
+
+    @GetMapping("/users")
+    public String userList(Model model) {
+        // 模拟数据
+        List<User> users = List.of(
+            new User(1L, "张三", "zhangsan@wdbyte.com", true),
+            new User(2L, "李四", "lisi@wdbyte.com", false),
+            new User(3L, "王五", "wangwu@wdbyte.com", true)
+        );
+        model.addAttribute("users", users);
+        model.addAttribute("title", "用户列表");
+        return "user/list";   // 对应 templates/user/list.html
+    }
+
+    @GetMapping("/users/{id}")
+    public String userDetail(@PathVariable Long id, Model model) {
+        User user = new User(id, "张三", "zhangsan@wdbyte.com", true);
+        model.addAttribute("user", user);
+        return "user/detail"; // 对应 templates/user/detail.html
+    }
+}
+```
+
+**User 模型：**
+
+```java
+package com.wdbyte.model;
+
+public class User {
+    private Long id;
+    private String name;
+    private String email;
+    private boolean active;
+
+    public User(Long id, String name, String email, boolean active) {
+        this.id = id;
+        this.name = name;
+        this.email = email;
+        this.active = active;
+    }
+
+    // Getter
+    public Long getId() { return id; }
+    public String getName() { return name; }
+    public String getEmail() { return email; }
+    public boolean isActive() { return active; }
+}
+```
+
+**模板文件 `templates/user/list.html`：**
+
+```html
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org" lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title th:text="${title}">用户列表</title>
+    <!-- 使用 @{} 引用静态资源，会自动添加 context-path -->
+    <link rel="stylesheet" th:href="@{/css/app.css}">
+</head>
+<body>
+
+<h1 th:text="${title}">用户列表</h1>
+
+<!-- th:if 条件判断：列表为空时显示提示 -->
+<p th:if="${#lists.isEmpty(users)}" class="empty-tip">暂无用户数据</p>
+
+<!-- th:unless：列表非空时显示表格 -->
+<table th:unless="${#lists.isEmpty(users)}" border="1">
+    <thead>
+        <tr>
+            <th>ID</th>
+            <th>姓名</th>
+            <th>邮箱</th>
+            <th>状态</th>
+            <th>操作</th>
+        </tr>
+    </thead>
+    <tbody>
+        <!-- th:each 循环，iterStat 是循环状态对象（可选） -->
+        <tr th:each="user, iterStat : ${users}"
+            th:class="${iterStat.odd} ? 'odd-row' : 'even-row'">
+            <td th:text="${user.id}">1</td>
+            <td th:text="${user.name}">张三</td>
+            <td th:text="${user.email}">email</td>
+            <!-- 三元表达式 -->
+            <td th:text="${user.active} ? '启用' : '禁用'"
+                th:class="${user.active} ? 'status-on' : 'status-off'">
+                启用
+            </td>
+            <td>
+                <!-- @{} URL 表达式，支持路径变量 -->
+                <a th:href="@{/users/{id}(id=${user.id})}">查看详情</a>
+            </td>
+        </tr>
+    </tbody>
+</table>
+
+<!-- 底部共用片段（fragment） -->
+<footer th:replace="~{fragments/footer :: footer}"></footer>
+
+</body>
+</html>
+```
+
+**公共片段 `templates/fragments/footer.html`：**
+
+```html
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<body>
+    <!-- 定义名为 footer 的片段 -->
+    <footer th:fragment="footer">
+        <p>© 2024 <a th:href="@{https://www.wdbyte.com}">wdbyte.com</a> 版权所有</p>
+    </footer>
+</body>
+</html>
+```
+
+### 集成 FreeMarker（可选）
+
+如果你偏好 FreeMarker，只需替换依赖：
+
+```xml pom.xml
+<dependency>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-freemarker</artifactId>
+</dependency>
+```
+
+模板文件放置于 `src/main/resources/templates/`，扩展名改为 `.ftlh`：
+
+```html templates/hello.ftlh
+<!DOCTYPE html>
+<html lang="zh-CN">
+<body>
+    <h1>你好，${name}！</h1>
+    <#list users as user>
+        <p>${user.name} - ${user.email}</p>
+    </#list>
+</body>
+</html>
+```
+
+<Note>
+Thymeleaf 模板是合法的 HTML 文件，可以直接用浏览器打开预览（显示静态默认值），这对前后端协作非常友好。FreeMarker 和 Mustache 则不具备这一特性。
+</Note>

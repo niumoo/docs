@@ -1,0 +1,316 @@
+---
+title: "Java IO 通信模型：BIO、NIO 与多路复用 IO"
+sidebarTitle: "IO 模型"
+description: "深入理解 Java BIO、NIO 与 AIO 通信模型的工作原理，掌握 Channel、Buffer、Selector 多路复用机制，了解 Netty 框架的应用场景。"
+---
+
+IO 模型决定了服务器处理网络连接的方式，直接影响系统的并发能力。Java 经历了从 BIO 到 NIO 再到 AIO 的演进，理解这些模型的本质差异，是优化高并发服务的基础。
+
+---
+
+## BIO（Blocking IO，阻塞 IO）
+
+BIO 是 Java 最早的 IO 模型，每个客户端连接对应一个线程，线程在等待读写操作完成期间会一直阻塞。
+
+### 工作原理
+
+```
+客户端1 ──→ 线程1（阻塞等待）
+客户端2 ──→ 线程2（阻塞等待）
+客户端3 ──→ 线程3（阻塞等待）
+...
+客户端N ──→ 线程N（阻塞等待）
+```
+
+### BIO 服务端示例
+
+```java
+import java.net.*;
+import java.io.*;
+
+public class BioServer {
+    public static void main(String[] args) throws IOException {
+        ServerSocket serverSocket = new ServerSocket(8080);
+        System.out.println("BIO 服务器启动，监听端口 8080");
+
+        while (true) {
+            // accept() 阻塞，等待客户端连接
+            Socket socket = serverSocket.accept();
+            System.out.println("接受连接：" + socket.getRemoteSocketAddress());
+
+            // 每个连接新建一个线程处理（线程资源消耗大）
+            new Thread(() -> handleConnection(socket)).start();
+        }
+    }
+
+    private static void handleConnection(Socket socket) {
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(socket.getInputStream()));
+             PrintWriter writer = new PrintWriter(
+                new OutputStreamWriter(socket.getOutputStream()), true)) {
+
+            String line;
+            // read() 阻塞，等待客户端发送数据
+            while ((line = reader.readLine()) != null) {
+                System.out.println("收到：" + line);
+                writer.println("回显：" + line);
+            }
+        } catch (IOException e) {
+            System.err.println("连接异常：" + e.getMessage());
+        }
+    }
+}
+```
+
+### BIO 的局限性
+
+- **高并发下线程爆炸**：1 万个连接需要 1 万个线程，每个线程占用约 1MB 栈内存，共需 ~10GB
+- **线程切换开销大**：大量线程导致 CPU 频繁上下文切换
+- **大部分时间在等待**：连接建立后，客户端可能长时间不发数据，但线程始终占用
+
+---
+
+## NIO（Non-blocking IO，非阻塞 IO）
+
+Java 1.4 引入 `java.nio` 包，核心三要素是 **Channel（通道）**、**Buffer（缓冲区）** 和 **Selector（选择器）**。
+
+### 核心概念
+
+```
+Channel  ←→  Buffer  （数据读写必须通过 Buffer）
+    ↓
+Selector（多路复用器，监听多个 Channel 的事件）
+```
+
+- **Channel**：双向通道，可读可写，替代传统的 Stream
+- **Buffer**：数据缓冲区，固定大小的内存块
+- **Selector**：单线程监听多个 Channel 的 IO 事件
+
+### Buffer 基础操作
+
+```java
+import java.nio.ByteBuffer;
+
+// 分配一个 1024 字节的 Buffer
+ByteBuffer buffer = ByteBuffer.allocate(1024);
+
+// 写入数据（position 向后移动）
+buffer.put("Hello NIO".getBytes());
+
+// 切换为读模式（flip：limit = position，position = 0）
+buffer.flip();
+
+// 读取数据
+byte[] bytes = new byte[buffer.remaining()];
+buffer.get(bytes);
+System.out.println(new String(bytes)); // Hello NIO
+
+// 清空缓冲区，准备下次写入
+buffer.clear();
+
+// 重要属性
+// capacity：总容量（不变）
+// limit：    可操作上限（读模式=数据量，写模式=capacity）
+// position： 当前读/写位置
+```
+
+### NIO 服务端完整示例
+
+```java
+import java.net.*;
+import java.nio.*;
+import java.nio.channels.*;
+import java.io.IOException;
+import java.util.Iterator;
+import java.util.Set;
+
+public class NioServer {
+
+    public static void main(String[] args) throws IOException {
+        // 1. 打开 Selector
+        Selector selector = Selector.open();
+
+        // 2. 打开 ServerSocketChannel，绑定端口
+        ServerSocketChannel serverChannel = ServerSocketChannel.open();
+        serverChannel.bind(new InetSocketAddress(8080));
+        // 3. 设置为非阻塞模式（关键！）
+        serverChannel.configureBlocking(false);
+
+        // 4. 将 ServerSocketChannel 注册到 Selector，监听 ACCEPT 事件
+        serverChannel.register(selector, SelectionKey.OP_ACCEPT);
+        System.out.println("NIO 服务器启动，监听端口 8080");
+
+        ByteBuffer buffer = ByteBuffer.allocate(1024);
+
+        while (true) {
+            // 5. 阻塞等待，直到至少有一个 Channel 就绪（返回就绪数量）
+            int readyCount = selector.select();
+            if (readyCount == 0) continue;
+
+            // 6. 获取就绪事件集合
+            Set<SelectionKey> selectedKeys = selector.selectedKeys();
+            Iterator<SelectionKey> iter = selectedKeys.iterator();
+
+            while (iter.hasNext()) {
+                SelectionKey key = iter.next();
+                iter.remove(); // 必须手动移除，防止重复处理
+
+                if (key.isAcceptable()) {
+                    // 新连接到来
+                    ServerSocketChannel server = (ServerSocketChannel) key.channel();
+                    SocketChannel client = server.accept();
+                    client.configureBlocking(false);
+                    // 注册到 Selector，监听 READ 事件
+                    client.register(selector, SelectionKey.OP_READ);
+                    System.out.println("接受连接：" + client.getRemoteAddress());
+
+                } else if (key.isReadable()) {
+                    // 数据可读
+                    SocketChannel client = (SocketChannel) key.channel();
+                    buffer.clear();
+                    int bytesRead = client.read(buffer);
+
+                    if (bytesRead == -1) {
+                        // 客户端关闭连接
+                        client.close();
+                        System.out.println("连接关闭");
+                    } else {
+                        buffer.flip();
+                        String msg = new String(buffer.array(), 0, buffer.limit());
+                        System.out.println("收到：" + msg.trim());
+
+                        // 回写数据（切换为写模式）
+                        buffer.rewind();
+                        client.write(buffer);
+                    }
+                }
+            }
+        }
+    }
+}
+```
+
+### IO 事件类型
+
+| 事件常量 | 含义 |
+|---------|------|
+| `SelectionKey.OP_ACCEPT` | 有新连接到来（ServerSocketChannel 监听） |
+| `SelectionKey.OP_CONNECT` | 连接建立完成（客户端使用） |
+| `SelectionKey.OP_READ` | 数据可读 |
+| `SelectionKey.OP_WRITE` | 缓冲区可写（通常在有数据要写时注册）|
+
+---
+
+## 多路复用 IO 的核心思想
+
+多路复用（IO Multiplexing）是 NIO 的精髓：**一个线程通过 Selector 同时监控成千上万个 Channel 的 IO 事件，哪个就绪了就处理哪个**。
+
+```
+              ┌─────────────┐
+客户端1  ──→  │             │
+客户端2  ──→  │   Selector  │──→ 单线程处理就绪事件
+客户端3  ──→  │  (多路复用)  │
+  ...  ──→   │             │
+客户端N  ──→  └─────────────┘
+```
+
+这样，1000 个连接不再需要 1000 个线程，几个线程就能处理所有连接。
+
+---
+
+## AIO（Asynchronous IO，异步 IO）
+
+Java 7 引入了 AIO（也叫 NIO 2），通过 `AsynchronousChannel` 实现真正的异步：
+
+```java
+import java.nio.channels.*;
+import java.nio.*;
+import java.net.*;
+
+// AIO 服务端（真正异步，IO 完成后回调）
+AsynchronousServerSocketChannel server =
+    AsynchronousServerSocketChannel.open()
+                                   .bind(new InetSocketAddress(8080));
+
+server.accept(null, new CompletionHandler<AsynchronousSocketChannel, Void>() {
+    @Override
+    public void completed(AsynchronousSocketChannel client, Void attachment) {
+        // 继续接受下一个连接
+        server.accept(null, this);
+
+        // 读取数据
+        ByteBuffer buffer = ByteBuffer.allocate(1024);
+        client.read(buffer, buffer, new CompletionHandler<Integer, ByteBuffer>() {
+            @Override
+            public void completed(Integer bytesRead, ByteBuffer buf) {
+                buf.flip();
+                System.out.println("读取完成：" + new String(buf.array(), 0, bytesRead));
+            }
+
+            @Override
+            public void failed(Throwable exc, ByteBuffer buf) {
+                System.err.println("读取失败：" + exc.getMessage());
+            }
+        });
+    }
+
+    @Override
+    public void failed(Throwable exc, Void attachment) {
+        System.err.println("接受连接失败：" + exc.getMessage());
+    }
+});
+```
+
+---
+
+## BIO vs NIO vs AIO 对比
+
+| 对比维度 | BIO | NIO | AIO |
+|---------|-----|-----|-----|
+| 线程模型 | 一连接一线程 | 少量线程监听多连接 | 系统异步回调 |
+| 阻塞性 | 阻塞 | 非阻塞（轮询就绪） | 完全异步（操作完成后通知）|
+| 编程复杂度 | 简单 | 中等 | 复杂 |
+| 适用场景 | 低并发、连接数少 | 高并发、连接数多 | 超高并发、Linux 上建议用 NIO |
+| JDK 版本 | 1.0+ | 1.4+ | 1.7+ |
+| 服务端吞吐量 | 低 | 高 | 理论更高（实践中与 NIO 差异不大）|
+
+<Note>
+在 Linux 上，Java AIO 底层使用线程池模拟，并不是真正的内核异步 IO（epoll）。因此在 Linux 服务器上，成熟的 NIO 框架（如 Netty）通常优于原生 AIO。
+</Note>
+
+---
+
+## Netty：生产级 NIO 框架
+
+直接使用 Java NIO 编程复杂且容易出错（Buffer 模式切换、粘包半包处理等）。实际生产中推荐使用 **Netty**，它封装了 NIO 的复杂性，提供了：
+
+- **EventLoop** 线程模型（Boss/Worker 线程组）
+- **Pipeline + Handler** 处理链（责任链模式）
+- **ByteBuf**（比 ByteBuffer 更易用）
+- 内置编解码器（HTTP、WebSocket、Protobuf 等）
+- 内存池、零拷贝优化
+
+```java
+// Netty Echo Server 骨架
+ServerBootstrap bootstrap = new ServerBootstrap();
+bootstrap.group(new NioEventLoopGroup(1),   // Boss：接受连接
+                new NioEventLoopGroup(4))   // Worker：处理 IO
+         .channel(NioServerSocketChannel.class)
+         .childHandler(new ChannelInitializer<SocketChannel>() {
+             @Override
+             protected void initChannel(SocketChannel ch) {
+                 ch.pipeline()
+                   .addLast(new StringDecoder())
+                   .addLast(new StringEncoder())
+                   .addLast(new EchoServerHandler()); // 自定义业务处理
+             }
+         });
+
+ChannelFuture future = bootstrap.bind(8080).sync();
+System.out.println("Netty 服务器启动成功");
+future.channel().closeFuture().sync();
+```
+
+<Tip>
+如果你正在开发 RPC 框架、即时通信、游戏服务器或任何需要处理大量长连接的服务，强烈推荐直接使用 Netty，而非手写 NIO 代码。
+</Tip>

@@ -1,0 +1,386 @@
+---
+title: "JCommander 命令行参数解析：Java CLI 开发指南"
+sidebarTitle: "JCommander"
+description: "学习 JCommander 基于注解的命令行参数解析，掌握 @Parameter、子命令、参数校验、类型转换与帮助信息输出，构建完整的 Java CLI 应用。"
+---
+
+JCommander 是一个基于注解的 Java 命令行参数解析库，你只需在 Java 对象的字段上加注解，就能自动完成参数解析、类型转换和帮助信息生成。它让开发 CLI 工具变得简单而优雅。
+
+## 添加依赖
+
+```xml pom.xml
+<dependency>
+    <groupId>com.beust</groupId>
+    <artifactId>jcommander</artifactId>
+    <version>1.82</version>
+</dependency>
+```
+
+---
+
+## 基础用法
+
+### 定义参数类
+
+```java
+import com.beust.jcommander.Parameter;
+
+public class AppArgs {
+
+    @Parameter(names = {"-h", "--help"},
+               description = "显示帮助信息",
+               help = true)
+    private boolean help;
+
+    @Parameter(names = {"-v", "--verbose"},
+               description = "开启详细输出模式")
+    private boolean verbose = false;
+
+    @Parameter(names = {"-o", "--output"},
+               description = "输出文件路径",
+               required = true)
+    private String outputPath;
+
+    @Parameter(names = {"-n", "--count"},
+               description = "处理数量",
+               arity = 1)
+    private int count = 10;
+
+    // getter 方法...
+}
+```
+
+### 解析参数
+
+```java
+import com.beust.jcommander.JCommander;
+import com.beust.jcommander.ParameterException;
+
+public class App {
+    public static void main(String[] args) {
+        AppArgs appArgs = new AppArgs();
+
+        JCommander commander = JCommander.newBuilder()
+            .programName("myapp")        // 程序名称（用于帮助信息）
+            .addObject(appArgs)          // 注册参数对象
+            .build();
+
+        try {
+            commander.parse(args);
+        } catch (ParameterException e) {
+            System.err.println("参数错误：" + e.getMessage());
+            commander.usage(); // 打印帮助信息
+            System.exit(1);
+        }
+
+        if (appArgs.isHelp()) {
+            commander.usage();
+            return;
+        }
+
+        System.out.println("输出路径：" + appArgs.getOutputPath());
+        System.out.println("处理数量：" + appArgs.getCount());
+        System.out.println("详细模式：" + appArgs.isVerbose());
+    }
+}
+```
+
+运行效果：
+
+```bash
+# 正常运行
+java -jar myapp.jar -o /tmp/output.txt -n 20 --verbose
+
+# 打印帮助
+java -jar myapp.jar --help
+```
+
+---
+
+## @Parameter 注解详解
+
+```java
+@Parameter(
+    names = {"-f", "--file"},     // 短名和长名
+    description = "输入文件路径",  // 帮助描述
+    required = true,              // 是否必填
+    arity = 1,                    // 参数值个数（默认布尔为 0，其他为 1）
+    hidden = false,               // 是否在帮助信息中隐藏
+    password = false              // true 时从控制台安全读取（不回显）
+)
+private String filePath;
+```
+
+### 接收多个值
+
+```java
+// 接收多个文件路径：-f file1.txt file2.txt file3.txt
+@Parameter(names = {"-f", "--files"},
+           description = "输入文件列表",
+           variableArity = true)
+private List<String> files;
+```
+
+---
+
+## 类型自动转换
+
+JCommander 内置了常用类型的自动转换：
+
+```java
+public class TypeDemo {
+    @Parameter(names = "--count")
+    private int count;         // String → int
+
+    @Parameter(names = "--ratio")
+    private double ratio;      // String → double
+
+    @Parameter(names = "--enabled")
+    private boolean enabled;   // 出现即为 true
+
+    @Parameter(names = "--date")
+    private Long timestamp;    // String → Long
+
+    @Parameter(names = "--file")
+    private File file;         // String → File（路径）
+}
+```
+
+### 自定义类型转换器
+
+当需要将字符串转换为自定义类型时，实现 `IStringConverter<T>`：
+
+```java
+import com.beust.jcommander.IStringConverter;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+
+public class FilePathConverter implements IStringConverter<Path> {
+    @Override
+    public Path convert(String value) {
+        return Paths.get(value);
+    }
+}
+
+// 使用自定义转换器
+@Parameter(names = "--path",
+           converter = FilePathConverter.class,
+           description = "文件路径")
+private Path filePath;
+```
+
+---
+
+## 参数校验器
+
+实现 `IParameterValidator` 对参数值进行合法性检查：
+
+```java
+import com.beust.jcommander.IParameterValidator;
+import com.beust.jcommander.ParameterException;
+
+public class PositiveIntValidator implements IParameterValidator {
+    @Override
+    public void validate(String name, String value) throws ParameterException {
+        try {
+            int n = Integer.parseInt(value);
+            if (n <= 0) {
+                throw new ParameterException(
+                    "参数 " + name + " 必须是正整数，当前值：" + value);
+            }
+        } catch (NumberFormatException e) {
+            throw new ParameterException(
+                "参数 " + name + " 必须是整数，当前值：" + value);
+        }
+    }
+}
+
+// 使用校验器
+@Parameter(names = {"-n", "--count"},
+           description = "处理数量（必须为正整数）",
+           validateWith = PositiveIntValidator.class)
+private int count;
+```
+
+---
+
+## 子命令（Sub-commands）
+
+子命令是 CLI 工具中常见的模式（如 `git add`、`git commit`）。下面用 JCommander 构建一个模拟 Git 的 CLI 应用：
+
+### 定义全局选项
+
+```java
+import com.beust.jcommander.Parameter;
+
+public class GitCommandOptions {
+
+    @Parameter(names = {"help", "-help", "-h"},
+               description = "查看帮助信息",
+               help = true)
+    private boolean help;
+
+    @Parameter(names = {"clone"},
+               description = "克隆远程仓库",
+               arity = 1)
+    private String cloneUrl;
+
+    @Parameter(names = {"version", "-v"},
+               description = "显示版本号")
+    private boolean version = false;
+
+    public boolean isHelp()        { return help; }
+    public boolean isVersion()     { return version; }
+    public String getCloneUrl()    { return cloneUrl; }
+}
+```
+
+### 定义 add 子命令
+
+```java
+import com.beust.jcommander.Parameter;
+import com.beust.jcommander.Parameters;
+import java.nio.file.Path;
+import java.util.List;
+
+@Parameters(commandNames = "add", commandDescription = "暂存文件")
+public class GitCommandAdd {
+    public static final String COMMAND = "add";
+
+    @Parameter(description = "要暂存的文件列表",
+               converter = FilePathConverter.class)
+    private List<Path> files;
+
+    public List<Path> getFiles() { return files; }
+}
+```
+
+### 定义 commit 子命令
+
+```java
+@Parameters(commandNames = "commit", commandDescription = "提交暂存的文件")
+public class GitCommandCommit {
+    public static final String COMMAND = "commit";
+
+    @Parameter(names = {"-m", "-comment"},
+               description = "提交注释",
+               required = true,
+               arity = 1)
+    private String comment;
+
+    public String getComment() { return comment; }
+}
+```
+
+### 组装完整 CLI 应用
+
+```java
+import com.beust.jcommander.JCommander;
+import com.beust.jcommander.ParameterException;
+
+public class GitApp {
+    public static void main(String[] args) {
+        GitCommandOptions options  = new GitCommandOptions();
+        GitCommandAdd    cmdAdd    = new GitCommandAdd();
+        GitCommandCommit cmdCommit = new GitCommandCommit();
+
+        JCommander commander = JCommander.newBuilder()
+            .programName("GitApp")
+            .addObject(options)       // 全局选项
+            .addCommand(cmdAdd)       // 注册子命令
+            .addCommand(cmdCommit)
+            .build();
+
+        if (args.length == 0) {
+            commander.usage();
+            return;
+        }
+
+        try {
+            commander.parse(args);
+        } catch (ParameterException e) {
+            System.err.println(e.getMessage());
+            commander.usage();
+            return;
+        }
+
+        if (options.isHelp()) {
+            commander.usage();
+            return;
+        }
+
+        if (options.isVersion()) {
+            System.out.println("git version 2.40.0");
+            return;
+        }
+
+        if (options.getCloneUrl() != null) {
+            System.out.printf("开始克隆仓库：%s%n", options.getCloneUrl());
+            return;
+        }
+
+        // 处理子命令
+        String parsedCommand = commander.getParsedCommand();
+
+        if (GitCommandAdd.COMMAND.equals(parsedCommand)) {
+            for (Path file : cmdAdd.getFiles()) {
+                System.out.printf("暂存文件：%s%n", file);
+            }
+        } else if (GitCommandCommit.COMMAND.equals(parsedCommand)) {
+            System.out.printf("提交成功，注释：%s%n", cmdCommit.getComment());
+        }
+    }
+}
+```
+
+运行示例：
+
+```bash
+# 查看帮助
+java -jar gitapp.jar -h
+
+# 克隆仓库
+java -jar gitapp.jar clone https://github.com/example/repo.git
+
+# 暂存文件
+java -jar gitapp.jar add src/Main.java src/Utils.java
+
+# 提交
+java -jar gitapp.jar commit -m "feat: 添加新功能"
+```
+
+---
+
+## 打印帮助信息
+
+```java
+// 打印全局帮助
+commander.usage();
+
+// 打印特定子命令的帮助
+commander.usage("add");
+
+// 获取帮助字符串（而不是直接打印）
+StringBuilder sb = new StringBuilder();
+commander.usage(sb);
+String helpText = sb.toString();
+```
+
+---
+
+## 小结
+
+<Steps>
+  <Step title="定义参数类">
+    创建一个普通 Java 类，用 `@Parameter` 注解标注需要解析的字段
+  </Step>
+  <Step title="注册并解析">
+    通过 `JCommander.newBuilder().addObject(args).build().parse(argv)` 完成解析
+  </Step>
+  <Step title="添加子命令">
+    用 `@Parameters(commandNames = "xxx")` 定义子命令，`addCommand()` 注册
+  </Step>
+  <Step title="错误处理">
+    捕获 `ParameterException`，调用 `commander.usage()` 打印帮助信息后退出
+  </Step>
+</Steps>

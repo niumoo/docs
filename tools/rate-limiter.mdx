@@ -1,0 +1,459 @@
+---
+title: "Java 限流算法：5 种算法 7 种实现对比"
+sidebarTitle: "限流"
+description: "深入理解固定窗口、滑动窗口、漏桶、令牌桶和并发数限制五种限流算法，以及 Guava、Bucket4j、Resilience4j、Redis 等七种实现方案。"
+---
+
+限流（Rate Limiting）是保障系统稳定性的关键手段：当请求流量超过系统承受能力时，通过限流拒绝多余请求，防止系统被压垮。本文介绍 5 种常见限流算法和 7 种落地实现方案。
+
+---
+
+## 为什么需要限流？
+
+- **防止流量洪峰**：突发流量（如秒杀活动）可能在瞬间击垮后端服务
+- **防止恶意攻击**：爬虫、CC 攻击等可能耗尽服务器资源
+- **保护下游服务**：防止上游无节制地压垮数据库、第三方 API 等
+- **保证服务质量**：在流量超限时快速失败（Fail Fast），比慢速超时更友好
+
+---
+
+## 5 种限流算法
+
+### 算法一：固定窗口（Fixed Window）
+
+在固定时间窗口（如每秒）内计数，超过阈值则拒绝。
+
+```
+时间轴：  |----1s----|----1s----|----1s----|
+请求数：      8           12          5
+阈值 10：     ✅          ❌(超出)     ✅
+```
+
+**缺点：边界突刺问题**——窗口切换时，前一窗口末尾和当前窗口开头可能合计 2 倍的请求量涌入。
+
+```java
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * 固定窗口限流实现（不需要开单独线程）
+ */
+public class RateLimiterSimpleWindow {
+
+    // QPS 阈值
+    private static final int QPS = 2;
+    // 时间窗口（毫秒）
+    private static final long TIME_WINDOW = 1000;
+    // 计数器
+    private static final AtomicInteger REQ_COUNT = new AtomicInteger();
+    // 当前窗口起始时间
+    private static long startTime = System.currentTimeMillis();
+
+    public synchronized static boolean tryAcquire() {
+        long now = System.currentTimeMillis();
+        if ((now - startTime) > TIME_WINDOW) {
+            // 窗口已过期，重置计数器和窗口起始时间
+            startTime = now;
+            REQ_COUNT.set(1);
+            return true;
+        }
+        // 当前窗口内，递增计数并判断是否超阈值
+        return REQ_COUNT.incrementAndGet() <= QPS;
+    }
+
+    public static void main(String[] args) throws InterruptedException {
+        for (int i = 0; i < 10; i++) {
+            Thread.sleep(250);
+            String result = tryAcquire() ? "通过" : "被限流";
+            System.out.println(LocalTime.now() + " " + result);
+        }
+    }
+}
+```
+
+---
+
+### 算法二：滑动窗口（Sliding Window）
+
+将大窗口拆分为多个小窗口（子窗口），随着时间推移滑动，统计窗口内的总请求数，解决了固定窗口的边界突刺问题。
+
+```java
+public class RateLimiterSlidingWindow {
+    private final int qps;
+    private final long windowSize = 1000;  // 总窗口大小（毫秒）
+    private final int windowCount = 10;    // 子窗口数量
+    private final WindowInfo[] windowArray = new WindowInfo[windowCount];
+
+    public RateLimiterSlidingWindow(int qps) {
+        this.qps = qps;
+        long now = System.currentTimeMillis();
+        for (int i = 0; i < windowArray.length; i++) {
+            windowArray[i] = new WindowInfo(now, new AtomicInteger(0));
+        }
+    }
+
+    public synchronized boolean tryAcquire() {
+        long now = System.currentTimeMillis();
+        // 1. 计算当前所在子窗口索引
+        int currentIndex = (int)(now % windowSize / (windowSize / windowCount));
+
+        // 2. 更新当前子窗口 & 重置过期子窗口
+        int sum = 0;
+        for (int i = 0; i < windowArray.length; i++) {
+            WindowInfo wi = windowArray[i];
+            if ((now - wi.getTime()) > windowSize) {
+                // 子窗口已过期，重置
+                wi.getNumber().set(0);
+                wi.setTime(now);
+            }
+            if (currentIndex == i && wi.getNumber().get() < qps) {
+                wi.getNumber().incrementAndGet();
+            }
+            sum += wi.getNumber().get();
+        }
+        // 3. 判断总请求数是否超阈值
+        return sum <= qps;
+    }
+
+    // WindowInfo 内部类（省略 getter/setter）
+    private static class WindowInfo {
+        private long time;
+        private AtomicInteger number;
+        // 构造器、getter/setter...
+    }
+}
+```
+
+---
+
+### 算法三：漏桶（Leaky Bucket）
+
+请求进入"桶"中排队，桶以固定速率"漏水"（处理请求）。桶满则溢出（拒绝）。核心特性：**以固定速率处理请求，绝对平滑输出**。
+
+```
+         请求 ↓↓↓↓↓（突发）
+         ┌──────────┐
+         │   桶     │  容量 = 100
+         │ 排队等待  │
+         └────┬─────┘
+              │ 固定速率：10 req/s
+              ↓
+           下游服务
+```
+
+**缺点**：无法应对突发流量，即使系统有余量，也只能固定速率处理。
+
+---
+
+### 算法四：令牌桶（Token Bucket）
+
+以固定速率向桶中放入令牌，每次请求消耗一个令牌。桶满则丢弃多余令牌。**允许一定程度的突发流量**（最多消耗桶中存量的令牌）。
+
+```
+令牌生成：每秒放入 10 个令牌
+桶容量：  最多存放 100 个令牌（允许突发 100 req）
+
+请求到来 → 尝试取令牌 → 有令牌 → 放行
+                     → 无令牌 → 拒绝 / 等待
+```
+
+Guava 的 `RateLimiter` 就是令牌桶的实现（见下文）。
+
+---
+
+### 算法五：并发数限制（Concurrent Limit）
+
+限制同时在处理中的请求数（而非速率），适用于限制对下游服务的并发调用。
+
+```java
+import java.util.concurrent.Semaphore;
+
+public class ConcurrentLimiter {
+    // 允许最多 10 个并发请求
+    private final Semaphore semaphore = new Semaphore(10);
+
+    public void handleRequest() throws InterruptedException {
+        if (!semaphore.tryAcquire()) {
+            throw new RuntimeException("并发数超限，请稍后重试");
+        }
+        try {
+            // 处理业务请求...
+            processBusinessLogic();
+        } finally {
+            semaphore.release(); // 必须在 finally 中释放
+        }
+    }
+}
+```
+
+---
+
+## 7 种限流实现方案
+
+### 实现 1：Guava RateLimiter（令牌桶）
+
+最简单的本地限流，适合单机场景：
+
+```java
+import com.google.common.util.concurrent.RateLimiter;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+
+public class RateLimiterGuava {
+    public static void main(String[] args) throws InterruptedException {
+        // 每秒最多 2 个请求
+        RateLimiter rateLimiter = RateLimiter.create(2.0);
+
+        for (int i = 0; i < 10; i++) {
+            String time = LocalDateTime.now()
+                .format(DateTimeFormatter.ISO_LOCAL_TIME);
+
+            // tryAcquire：非阻塞，立即返回是否成功
+            boolean allowed = rateLimiter.tryAcquire();
+            System.out.println(time + " 请求" + (i + 1) + "：" +
+                (allowed ? "通过" : "限流"));
+
+            Thread.sleep(250);
+        }
+    }
+}
+
+// acquire()：阻塞等待直到获取令牌（返回等待时间）
+double waitSeconds = rateLimiter.acquire();
+System.out.println("等待了 " + waitSeconds + " 秒");
+
+// tryAcquire(timeout)：最多等待指定时间
+boolean ok = rateLimiter.tryAcquire(100, TimeUnit.MILLISECONDS);
+```
+
+---
+
+### 实现 2：手动固定窗口（AtomicInteger + 定时重置）
+
+```java
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+public class FixedWindowRateLimiter {
+    private final AtomicInteger counter = new AtomicInteger(0);
+    private final int limit;
+
+    public FixedWindowRateLimiter(int requestsPerSecond) {
+        this.limit = requestsPerSecond;
+        // 每秒重置计数器
+        ScheduledExecutorService scheduler =
+            Executors.newSingleThreadScheduledExecutor();
+        scheduler.scheduleAtFixedRate(
+            () -> counter.set(0),
+            1, 1, TimeUnit.SECONDS
+        );
+    }
+
+    public boolean tryAcquire() {
+        return counter.incrementAndGet() <= limit;
+    }
+}
+```
+
+---
+
+### 实现 3：Semaphore 并发数限制
+
+```java
+public class SemaphoreRateLimiter {
+    private final Semaphore semaphore;
+
+    public SemaphoreRateLimiter(int maxConcurrent) {
+        this.semaphore = new Semaphore(maxConcurrent);
+    }
+
+    public boolean tryAcquire() {
+        return semaphore.tryAcquire();
+    }
+
+    public void release() {
+        semaphore.release();
+    }
+}
+```
+
+---
+
+### 实现 4：Bucket4j（令牌桶，本地）
+
+```xml
+<dependency>
+    <groupId>com.bucket4j</groupId>
+    <artifactId>bucket4j-core</artifactId>
+    <version>8.7.0</version>
+</dependency>
+```
+
+```java
+import io.github.bucket4j.*;
+import java.time.Duration;
+
+// 创建桶：桶容量 10，每秒补充 10 个令牌
+Bandwidth limit = Bandwidth.builder()
+    .capacity(10)
+    .refillGreedy(10, Duration.ofSeconds(1))
+    .build();
+
+Bucket bucket = Bucket.builder()
+    .addLimit(limit)
+    .build();
+
+// 尝试消耗 1 个令牌
+if (bucket.tryConsume(1)) {
+    System.out.println("请求通过");
+} else {
+    System.out.println("请求被限流");
+}
+
+// 获取剩余令牌数
+long availableTokens = bucket.getAvailableTokens();
+```
+
+---
+
+### 实现 5：Resilience4j RateLimiter
+
+```xml
+<dependency>
+    <groupId>io.github.resilience4j</groupId>
+    <artifactId>resilience4j-ratelimiter</artifactId>
+    <version>2.1.0</version>
+</dependency>
+```
+
+```java
+import io.github.resilience4j.ratelimiter.*;
+import java.time.Duration;
+
+RateLimiterConfig config = RateLimiterConfig.custom()
+    .limitForPeriod(10)              // 每个周期最多 10 次
+    .limitRefreshPeriod(Duration.ofSeconds(1)) // 周期为 1 秒
+    .timeoutDuration(Duration.ofMillis(100))   // 等待令牌超时
+    .build();
+
+RateLimiter rateLimiter = RateLimiter.of("myService", config);
+
+// 装饰方法（AOP 风格）
+CheckedRunnable rateLimitedCall =
+    RateLimiter.decorateCheckedRunnable(rateLimiter, () -> {
+        // 受保护的业务逻辑
+        callDownstreamService();
+    });
+
+try {
+    rateLimitedCall.run();
+} catch (RequestNotPermitted e) {
+    System.out.println("被限流：" + e.getMessage());
+}
+```
+
+---
+
+### 实现 6：Redis + Lua 脚本（分布式滑动窗口）
+
+适合分布式场景，多个服务实例共享同一限流计数：
+
+```lua
+-- rate_limiter.lua
+-- KEYS[1]: 限流 key（如 "rate:userId:123"）
+-- ARGV[1]: 时间窗口大小（秒）
+-- ARGV[2]: 限流阈值
+local key      = KEYS[1]
+local window   = tonumber(ARGV[1])
+local limit    = tonumber(ARGV[2])
+local now      = tonumber(redis.call('TIME')[1])
+
+-- 移除窗口之外的旧数据
+redis.call('ZREMRANGEBYSCORE', key, 0, now - window)
+
+-- 统计窗口内请求数
+local count = redis.call('ZCARD', key)
+
+if count < limit then
+    -- 添加当前请求（用时间戳作为 score 和 member）
+    redis.call('ZADD', key, now, now .. math.random())
+    redis.call('EXPIRE', key, window)
+    return 1  -- 允许
+else
+    return 0  -- 拒绝
+end
+```
+
+```java
+// Java 中调用 Lua 脚本
+DefaultRedisScript<Long> script = new DefaultRedisScript<>();
+script.setScriptSource(new ResourceScriptSource(
+    new ClassPathResource("rate_limiter.lua")));
+script.setResultType(Long.class);
+
+Long result = redisTemplate.execute(script,
+    Collections.singletonList("rate:user:" + userId),
+    String.valueOf(1),    // 窗口 1 秒
+    String.valueOf(10)    // 每秒最多 10 次
+);
+
+boolean allowed = result != null && result == 1L;
+```
+
+---
+
+### 实现 7：Sentinel（阿里开源，生产推荐）
+
+Sentinel 是阿里巴巴开源的流量控制框架，功能最全，支持流控、熔断、系统保护等：
+
+```xml
+<dependency>
+    <groupId>com.alibaba.csp</groupId>
+    <artifactId>sentinel-core</artifactId>
+    <version>1.8.6</version>
+</dependency>
+```
+
+```java
+import com.alibaba.csp.sentinel.*;
+import com.alibaba.csp.sentinel.slots.block.*;
+import com.alibaba.csp.sentinel.slots.block.flow.*;
+
+// 初始化限流规则（通常在配置中心或控制台配置）
+List<FlowRule> rules = new ArrayList<>();
+FlowRule rule = new FlowRule();
+rule.setResource("orderService");    // 资源名
+rule.setGrade(RuleConstant.FLOW_GRADE_QPS); // 限流维度：QPS
+rule.setCount(10);                   // 每秒最多 10 次
+rules.add(rule);
+FlowRuleManager.loadRules(rules);
+
+// 使用资源保护
+try (Entry entry = SphU.entry("orderService")) {
+    // 受保护的业务逻辑
+    processOrder();
+} catch (BlockException e) {
+    // 被限流
+    System.out.println("请求被限流，执行降级逻辑");
+    returnDefaultResult();
+}
+```
+
+---
+
+## 七种实现方案对比
+
+| 实现方案 | 算法 | 适用场景 | 分布式 |
+|---------|------|----------|--------|
+| Guava RateLimiter | 令牌桶 | 单机，简单限流 | ❌ |
+| AtomicInteger 固定窗口 | 固定窗口 | 单机，代码简单 | ❌ |
+| Semaphore | 并发数限制 | 单机，限制并发 | ❌ |
+| Bucket4j | 令牌桶 | 单机，功能丰富 | ✅（配合 Redis）|
+| Resilience4j | 令牌桶 | 单机，微服务容错 | ❌ |
+| Redis + Lua | 滑动窗口 | 分布式，精确限流 | ✅ |
+| Sentinel | 令牌桶/滑动窗口 | 分布式，生产推荐 | ✅ |
+
+<Tip>
+单机项目首选 **Guava RateLimiter**，简单易用。分布式微服务项目推荐 **Sentinel**，它不仅支持 QPS 限流，还支持熔断降级、系统保护，并提供可视化控制台。
+</Tip>

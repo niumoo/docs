@@ -1,0 +1,328 @@
+---
+title: "JFR 与 JMC：Java 应用的低开销生产级性能分析"
+sidebarTitle: "JFR / JMC"
+description: "详解 Java Flight Recorder 录制原理、启动方式与自定义事件，以及用 Java Mission Control 可视化分析性能数据的完整流程。"
+---
+
+在生产环境中排查性能问题，你面临的最大挑战是：如何在**不影响业务**的情况下采集足够详细的运行数据？传统的 Profiler（如 YourKit、JProfiler）在生产环境中开销过大，往往不被允许使用。**Java Flight Recorder（JFR）** 正是为此而生——它是内嵌在 JDK 中的低开销事件记录框架，生产环境开销通常低于 **1%**，可以持续录制而不影响业务。
+
+## 什么是 JFR
+
+JFR 最早由 BEA Systems 开发（后被 Oracle 收购），在 JDK 11 中作为免费开源特性发布（JDK 8u262+ 也可免费使用）。它的核心思想是**环形缓冲区**：JVM 内部持续将 GC、线程调度、I/O、内存分配、方法调用等事件写入内存缓冲区，只有在你需要的时候才将数据 Dump 到 `.jfr` 文件。
+
+<CardGroup cols={2}>
+  <Card title="低开销" icon="feather">
+    生产环境开销约 1%，可长期开启，不影响业务 SLA。
+  </Card>
+  <Card title="全面数据" icon="database">
+    内置数百种事件类型：GC、JIT 编译、线程、锁、I/O、内存分配等。
+  </Card>
+  <Card title="无需重启" icon="rotate">
+    通过 `jcmd` 命令可以随时开始/停止录制，无需重启 JVM。
+  </Card>
+  <Card title="自定义事件" icon="code">
+    通过注解定义自己的业务事件，将业务 trace 数据与 JVM 事件关联分析。
+  </Card>
+</CardGroup>
+
+## 启动 JFR 录制
+
+### 方式一：命令行参数（随 JVM 启动）
+
+```bash
+java \
+  -XX:StartFlightRecording=duration=120s,filename=myapp.jfr,settings=profile \
+  -jar myapp.jar
+```
+
+常用参数说明：
+
+| 参数 | 说明 | 示例 |
+|------|------|------|
+| `duration` | 录制持续时间 | `60s`, `5m`, `2h` |
+| `filename` | 输出文件路径 | `myapp.jfr` |
+| `settings` | 事件配置文件 | `default`（低开销）、`profile`（详细） |
+| `delay` | 延迟多久开始录制 | `30s`（等应用预热后再录） |
+| `maxsize` | 文件最大大小 | `250m` |
+| `maxage` | 环形缓冲区保留时长 | `5m`（保留最近 5 分钟数据） |
+
+### 方式二：使用 `jcmd` 动态控制（推荐）
+
+`jcmd` 允许你在 JVM 已经运行的情况下动态开启和停止录制，非常适合在问题发生时快速抓取现场数据。
+
+```bash
+# 查看所有 Java 进程 PID
+jcmd
+
+# 查看目标 JVM 支持的 JFR 命令
+jcmd <pid> help JFR.start
+
+# 开始录制（不设 duration，手动停止）
+jcmd <pid> JFR.start name=myRecording settings=profile
+
+# 查看当前录制状态
+jcmd <pid> JFR.check
+
+# 将当前录制数据写入文件（不停止录制，可重复执行）
+jcmd <pid> JFR.dump name=myRecording filename=/tmp/dump.jfr
+
+# 停止录制并写入文件
+jcmd <pid> JFR.stop name=myRecording filename=/tmp/myapp.jfr
+```
+
+### 方式三：编程式 API
+
+JDK 14+ 提供了 `jdk.jfr` 包的完整编程接口，你可以在代码中精确控制录制行为：
+
+```java
+import jdk.jfr.Configuration;
+import jdk.jfr.Recording;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.time.Duration;
+
+public class JfrProgrammaticExample {
+
+    public static void main(String[] args) throws Exception {
+        // 使用内置的 "profile" 配置（比 default 收集更多事件）
+        Configuration config = Configuration.getConfiguration("profile");
+
+        try (Recording recording = new Recording(config)) {
+            recording.setMaxSize(100 * 1024 * 1024); // 最大 100MB
+            recording.setMaxAge(Duration.ofMinutes(5)); // 保留最近 5 分钟
+            recording.setToDisk(true);
+            recording.start();
+
+            // 执行你要分析的业务逻辑
+            runBusinessLogic();
+
+            // 将数据 dump 到文件
+            Path output = Paths.get("recording.jfr");
+            recording.dump(output);
+            System.out.println("JFR 文件已保存到: " + output.toAbsolutePath());
+        }
+    }
+
+    private static void runBusinessLogic() throws InterruptedException {
+        // 模拟业务操作
+        Thread.sleep(5000);
+    }
+}
+```
+
+## 自定义 JFR 事件
+
+JFR 最强大的功能之一是允许你定义**业务级别的自定义事件**，将业务 trace 与 JVM 底层事件统一在一个时间轴上分析。
+
+```java
+import jdk.jfr.*;
+
+// 定义自定义事件
+@Name("com.wdbyte.OrderProcessed")          // 事件全限定名
+@Label("订单处理事件")                        // 在 JMC 中显示的标签
+@Description("记录每次订单处理的耗时和结果")   // 事件描述
+@Category({"Business", "Order"})             // 事件分类（在 JMC 中用于组织显示）
+public class OrderProcessedEvent extends Event {
+
+    @Label("订单ID")
+    public String orderId;
+
+    @Label("处理耗时(ms)")
+    public long durationMs;
+
+    @Label("是否成功")
+    public boolean success;
+
+    @Label("商品数量")
+    public int itemCount;
+}
+
+// 在业务代码中使用
+public class OrderService {
+
+    public void processOrder(String orderId, List<Item> items) {
+        OrderProcessedEvent event = new OrderProcessedEvent();
+        event.begin(); // 开始计时
+
+        boolean success = false;
+        try {
+            // 实际业务逻辑
+            doProcess(orderId, items);
+            success = true;
+        } finally {
+            event.orderId = orderId;
+            event.itemCount = items.size();
+            event.success = success;
+            event.durationMs = event.getDuration().toMillis();
+            event.commit(); // 提交事件到 JFR 缓冲区
+        }
+    }
+}
+```
+
+<Tip>
+自定义事件的 `commit()` 方法开销极低（纳秒级），可以在生产环境中安全使用，不必担心对业务造成影响。
+</Tip>
+
+## Java Mission Control (JMC)
+
+JFR 录制的 `.jfr` 文件是二进制格式，需要通过 **JMC** 进行可视化分析。JMC 是 Oracle 提供的免费 GUI 工具，可以从 [https://jdk.java.net/jmc](https://jdk.java.net/jmc) 下载，也包含在部分 JDK 发行版中。
+
+### 安装 JMC
+
+```bash
+# 下载并解压 JMC
+tar -xzf jmc-9.0.0_linux-x64.tar.gz
+cd jmc-9.0.0-RELEASE/JDK\ Mission\ Control.app/Contents/MacOS/
+./jmc
+```
+
+或者通过 SDKMAN 安装：
+
+```bash
+# 查看可用版本
+sdk list jmc
+
+# 安装 JMC
+sdk install jmc
+```
+
+### 在 JMC 中分析 JFR 文件
+
+用 JMC 打开 `.jfr` 文件后，你会看到以下主要分析页面：
+
+<AccordionGroup>
+  <Accordion title="Automated Analysis（自动分析）">
+    JMC 会自动扫描录制数据并列出**潜在问题**，如 GC 压力过大、锁竞争激烈、大量对象分配等，每条问题都会给出严重程度评分和优化建议。这是开始分析的最佳入口。
+  </Accordion>
+
+  <Accordion title="Method Profiling（方法热点分析）">
+    基于 CPU 采样，显示哪些方法占用了最多 CPU 时间。你可以看到：
+    - **Flame Graph（火焰图）**：直观展示调用栈，宽度代表 CPU 占比
+    - **Top Methods**：按 CPU 占比排序的方法列表
+    - 可以按线程、类、包进行过滤
+
+    ```
+    典型用途：定位 CPU 密集型热点方法，比如低效的算法实现
+    ```
+  </Accordion>
+
+  <Accordion title="Memory（内存分析）">
+    - **Heap Usage**：堆内存使用随时间的变化曲线
+    - **Allocation by Class**：按类型统计的对象分配量，找出哪些类被频繁创建
+    - **GC 事件**：每次 GC 的类型（Minor/Major/Full）、持续时间、回收量
+
+    ```
+    典型用途：排查内存泄漏、过多 GC、大对象分配
+    ```
+  </Accordion>
+
+  <Accordion title="Threads（线程分析）">
+    - 每个线程的运行状态时间线（RUNNING / BLOCKED / SLEEPING）
+    - 线程锁等待（Lock Instances）：哪些锁竞争最激烈
+    - 死锁检测
+
+    ```
+    典型用途：排查线程阻塞、锁竞争、死锁问题
+    ```
+  </Accordion>
+
+  <Accordion title="I/O（IO 分析）">
+    - 文件读写耗时分布
+    - 网络 Socket 读写事件
+    - 慢 I/O 操作列表
+
+    ```
+    典型用途：定位数据库慢查询、文件 IO 瓶颈
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## JMX：实时监控与管理
+
+与 JFR 的**历史录制**不同，**JMX（Java Management Extensions）** 提供的是**实时监控和管理**接口。JMX 的核心是 **MBean（Managed Bean）**，JVM 将自身的各种指标（线程数、堆大小、GC 次数等）暴露为 MBean，你可以通过 JConsole 或 Prometheus + micrometer 等工具读取。
+
+### 启用 JMX 远程监控
+
+```bash
+java \
+  -Dcom.sun.management.jmxremote \
+  -Dcom.sun.management.jmxremote.port=9010 \
+  -Dcom.sun.management.jmxremote.rmi.port=9010 \
+  -Dcom.sun.management.jmxremote.authenticate=false \
+  -Dcom.sun.management.jmxremote.ssl=false \
+  -Djava.rmi.server.hostname=<your-server-ip> \
+  -jar myapp.jar
+```
+
+<Warning>
+上述配置关闭了认证和 SSL，仅适用于内网开发测试环境。生产环境必须启用认证（`authenticate=true`）并配置 SSL。
+</Warning>
+
+### 自定义 MBean
+
+```java
+// 定义 MBean 接口（命名规范：类名 + MBean 后缀）
+public interface AppMetricsMBean {
+    long getProcessedOrders();
+    double getAverageProcessingTimeMs();
+    void resetCounters();
+}
+
+// 实现 MBean
+public class AppMetrics implements AppMetricsMBean {
+    private final AtomicLong processedOrders = new AtomicLong(0);
+    private final AtomicLong totalTimeMs = new AtomicLong(0);
+
+    public void recordOrder(long timeMs) {
+        processedOrders.incrementAndGet();
+        totalTimeMs.addAndGet(timeMs);
+    }
+
+    @Override
+    public long getProcessedOrders() { return processedOrders.get(); }
+
+    @Override
+    public double getAverageProcessingTimeMs() {
+        long count = processedOrders.get();
+        return count == 0 ? 0 : (double) totalTimeMs.get() / count;
+    }
+
+    @Override
+    public void resetCounters() {
+        processedOrders.set(0);
+        totalTimeMs.set(0);
+    }
+}
+
+// 注册 MBean
+import javax.management.*;
+import java.lang.management.ManagementFactory;
+
+public class App {
+    public static void main(String[] args) throws Exception {
+        AppMetrics metrics = new AppMetrics();
+
+        MBeanServer mbs = ManagementFactory.getPlatformMBeanServer();
+        ObjectName name = new ObjectName("com.wdbyte:type=AppMetrics");
+        mbs.registerMBean(metrics, name);
+
+        // 应用运行...
+        // 现在可以通过 JConsole 实时查看和调用 MBean 方法
+    }
+}
+```
+
+## JFR vs JMX 对比
+
+| 维度 | JFR | JMX |
+|------|-----|-----|
+| **数据类型** | 历史事件流（时间序列） | 当前状态快照（实时） |
+| **查看方式** | JMC 打开 .jfr 文件（离线分析） | JConsole / VisualVM（在线监控） |
+| **数据粒度** | 微秒级精确时间戳 | 周期性轮询（秒级） |
+| **典型用途** | 事后分析性能问题 | 实时告警、运维监控 |
+| **运行方式** | 被动记录事件 | 主动拉取指标 |
+| **生产适用性** | ✅ 开销极低，可长期开启 | ✅ 成熟方案，广泛集成 |
+
+在实际生产系统中，JFR 和 JMX 通常**结合使用**：JMX 提供实时监控告警，当告警触发时，立即通过 `jcmd` 开启 JFR 录制来抓取现场数据，再用 JMC 进行详细分析。

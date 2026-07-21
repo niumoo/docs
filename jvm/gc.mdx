@@ -1,0 +1,365 @@
+---
+title: "JVM 垃圾回收：GC 算法与常用垃圾收集器"
+sidebarTitle: "垃圾回收"
+description: "深入讲解 JVM GC 原理、标记-清除/整理/复制算法、Serial/CMS/G1/ZGC 垃圾收集器选择与调优，以及 GC 日志分析方法。"
+---
+
+垃圾回收（Garbage Collection，GC）是 Java 自动内存管理的核心机制。理解 GC 的工作原理不仅能帮助你写出对 GC 友好的代码，还能在遇到性能问题时准确定位并调优。本章带你从 GC Roots 出发，全面了解 Java 垃圾回收的算法和实现。
+
+## GC Roots — 可达性分析
+
+JVM 不使用引用计数法，而是通过**可达性分析**（Reachability Analysis）判断对象是否存活：从一组被称为 **GC Roots** 的根对象出发，沿着引用链向下遍历；凡是不可达的对象，即可被回收。
+
+**GC Roots 包括：**
+
+- 虚拟机栈（栈帧的局部变量表）中引用的对象
+- 方法区中类静态属性引用的对象
+- 方法区中常量引用的对象
+- 本地方法栈（JNI）引用的对象
+- JVM 内部引用（如基本数据类型的 `Class` 对象、常驻的异常对象）
+- 被 `synchronized` 持有的对象
+- JVM 内部的 JMXBean 和 CallbackHandler 等
+
+```java
+public class GcRootsDemo {
+    // 1. 静态字段引用（GC Root）
+    private static final Object STATIC_OBJ = new Object();
+
+    public void method() {
+        // 2. 局部变量引用（GC Root，方法执行期间）
+        Object localObj = new Object();
+
+        // localObj 引用链断开后，Object 实例变为不可达，可被 GC
+        localObj = null;
+        // 此后 localObj 指向的原对象没有任何 GC Root 可达，将被回收
+    }
+}
+```
+
+<Note>
+  对象"不可达"只是被回收的前提，并非立即回收。不可达对象会先被放入 F-Queue，JVM 会判断是否需要执行 `finalize()` 方法（不推荐依赖此机制）。真正回收发生在 GC 执行时。
+</Note>
+
+## GC 算法
+
+### 标记-清除（Mark-Sweep）
+
+最基础的 GC 算法：先标记所有可达对象，再清除所有未被标记的对象。
+
+```
+标记阶段：
+  [A✓] [B] [C✓] [D] [E✓]    ✓ = 可达，无标记 = 不可达
+
+清除阶段：
+  [A✓] [  ] [C✓] [  ] [E✓]  空洞 = 已回收
+```
+
+**优点**：实现简单  
+**缺点**：产生大量**内存碎片**，可能导致找不到足够大的连续内存
+
+### 标记-整理（Mark-Compact）
+
+在标记-清除基础上，将存活对象向一端移动，消除碎片：
+
+```
+整理后：
+  [A✓] [C✓] [E✓] [        ]  连续空闲内存
+```
+
+**优点**：无碎片  
+**缺点**：需要移动对象，需要更新所有引用，开销较大，适合老年代
+
+### 复制算法（Copying）
+
+将内存分为两块，每次只使用一块。GC 时将存活对象复制到另一块，清空原来那块：
+
+```
+From 空间：[A✓] [B×] [C✓] [D×] [E✓]
+                        ↓ 复制存活对象
+To 空间：  [A✓] [C✓] [E✓] [              ]
+```
+
+**优点**：无碎片，分配速度快（只需移动指针）  
+**缺点**：内存利用率只有 50%  
+**应用**：新生代（Eden + Survivor，利用率 90%）
+
+### 分代收集
+
+根据对象生命周期特点，将堆分为新生代（大多数对象朝生夕死）和老年代（长期存活对象）：
+
+- **新生代**：使用复制算法（Eden 复制到 Survivor）
+- **老年代**：使用标记-整理或标记-清除算法
+
+## Stop-The-World（STW）
+
+许多 GC 阶段需要暂停所有用户线程（即 STW），确保对象引用关系不变，以便安全地扫描和移动对象。
+
+```
+应用线程：  ──────■■■(STW)■■■──────────────■■(STW)■■──────
+GC 线程：         ─────────────────────────────────────
+```
+
+**Minor GC**（新生代 GC）：STW 时间短，通常几毫秒  
+**Full GC**（全堆 GC）：STW 时间长，可能几十毫秒到几秒，是性能优化的重点
+
+## 常用垃圾收集器
+
+### 垃圾收集器概览
+
+| 收集器 | 目标区域 | 算法 | 特点 | 适用场景 |
+|--------|----------|------|------|----------|
+| Serial | 新生代+老年代 | 复制+标记整理 | 单线程，STW | 客户端、小内存 |
+| Parallel（Throughput） | 新生代+老年代 | 复制+标记整理 | 多线程，注重吞吐量 | 批处理、后台计算 |
+| CMS | 老年代 | 标记-清除 | 并发标记，低延迟 | 响应时间敏感（已废弃） |
+| **G1** | 全堆（分 Region） | 复制+标记整理 | 可预测停顿，平衡吞吐/延迟 | **JDK9+ 默认，通用推荐** |
+| **ZGC** | 全堆 | 染色指针+读屏障 | 亚毫秒级停顿 | 超低延迟，大堆 |
+| Shenandoah | 全堆 | 读/写屏障 | 并发压缩，低停顿 | 低延迟 |
+
+### Serial GC
+
+最简单的收集器，适合单 CPU 或小内存场景：
+
+```bash
+-XX:+UseSerialGC
+```
+
+### Parallel GC（Throughput Collector）
+
+多线程版本，注重最大化吞吐量，允许较长 STW：
+
+```bash
+-XX:+UseParallelGC
+-XX:ParallelGCThreads=4       # GC 线程数
+-XX:GCTimeRatio=99            # 用户代码时间占比 99%，GC 时间占比 1%
+-XX:MaxGCPauseMillis=200      # 期望最大停顿时间（提示，不保证）
+```
+
+### CMS（Concurrent Mark Sweep）
+
+CMS 尝试在大部分阶段与用户线程并发，减少停顿：
+
+```
+阶段：
+  1. 初始标记（STW，快）：标记 GC Root 直接引用的对象
+  2. 并发标记（并发）：  顺着引用链向下标记（耗时但不停顿）
+  3. 重新标记（STW）：   修正并发标记期间变动的引用
+  4. 并发清除（并发）：  清除未标记对象
+```
+
+**缺点**：产生碎片（标记-清除算法）、并发阶段占用 CPU、浮动垃圾问题  
+CMS 已在 **JDK 9 中废弃**，JDK 14 中移除。
+
+### G1 GC（Garbage First）
+
+G1 是 JDK 9+ 的默认收集器，也是目前**最主流的选择**。
+
+#### G1 的 Region 设计
+
+G1 将堆划分为大小相等的 **Region**（默认 1~32MB），每个 Region 的角色（Eden/Survivor/Old/Humongous）是动态分配的：
+
+```
+G1 堆结构（示意）：
+┌───┬───┬───┬───┬───┬───┬───┬───┐
+│ E │ E │ S │ O │ E │ H │ H │ O │
+├───┼───┼───┼───┼───┼───┼───┼───┤
+│ O │ O │ E │ S │ O │ E │ E │ O │
+└───┴───┴───┴───┴───┴───┴───┴───┘
+E=Eden  S=Survivor  O=Old  H=Humongous（大对象）
+```
+
+- **Humongous Region**：大小超过 Region 50% 的对象直接分配在 Humongous 区
+
+#### G1 的 GC 类型
+
+- **Young GC**：只回收所有 Eden 和 Survivor Region
+- **Mixed GC**：回收所有 Eden/Survivor + 部分 Old Region（G1 特有）
+- **Full GC**：回退到单线程 Serial Old，尽量避免
+
+```bash
+# G1 常用参数
+-XX:+UseG1GC
+-XX:MaxGCPauseMillis=200         # 期望最大停顿时间（毫秒），G1 以此为目标
+-XX:G1HeapRegionSize=16m         # Region 大小（1~32MB，2 的幂）
+-XX:G1NewSizePercent=5           # 新生代最小占比（默认 5%）
+-XX:G1MaxNewSizePercent=60       # 新生代最大占比（默认 60%）
+-XX:InitiatingHeapOccupancyPercent=45  # 堆占用超过此比例时触发并发标记
+-XX:G1ReservePercent=10          # 保留内存百分比（防止 to-space 耗尽）
+```
+
+### ZGC
+
+ZGC 是低延迟收集器（JDK 15+ 正式可用），通过**染色指针**和**读屏障**实现几乎全程并发，停顿时间不超过 1~2ms（与堆大小无关）。
+
+```bash
+-XX:+UseZGC
+-Xmx16g                          # ZGC 需要足够大的堆
+-XX:ZAllocationSpikeTolerance=2  # 分配尖峰容忍倍数
+-XX:+ZGenerational               # JDK 21+ 启用分代 ZGC
+```
+
+<Note>
+  ZGC 以极低的延迟换取一定的吞吐量损失（并发 GC 线程占用 CPU）。如果你的应用需要 P99 延迟 < 10ms，ZGC 是首选；如果更关注吞吐量，G1 或 Parallel GC 更合适。
+</Note>
+
+## GC 日志分析
+
+### 开启 GC 日志
+
+```bash
+# JDK 9+（统一日志框架）
+-Xlog:gc*:file=gc.log:time,uptime,level,tags:filecount=10,filesize=20m
+
+# JDK 8
+-XX:+PrintGCDetails
+-XX:+PrintGCDateStamps
+-XX:+PrintGCTimeStamps
+-Xloggc:/logs/gc.log
+-XX:+UseGCLogFileRotation
+-XX:NumberOfGCLogFiles=10
+-XX:GCLogFileSize=20m
+```
+
+### 读懂 GC 日志
+
+```
+# G1 Young GC 日志示例（JDK 11）
+[2024-01-15T10:30:15.123+0800][2.456s][info][gc] GC(42) Pause Young (Normal) (G1 Evacuation Pause)
+[2024-01-15T10:30:15.123+0800][2.456s][info][gc,heap] GC(42) Eden regions: 25->0(26)
+[2024-01-15T10:30:15.123+0800][2.456s][info][gc,heap] GC(42) Survivor regions: 3->4(4)
+[2024-01-15T10:30:15.123+0800][2.456s][info][gc,heap] GC(42) Old regions: 45->45
+[2024-01-15T10:30:15.130+0800][2.463s][info][gc] GC(42) Pause Young (Normal) 256M->128M(512M) 7.234ms
+
+# 解读：
+# GC(42)          第 42 次 GC
+# Young (Normal)  Young GC（正常触发）
+# 256M->128M      GC 前后堆使用量
+# (512M)          堆总大小
+# 7.234ms         本次 GC 停顿时间
+```
+
+```bash
+# 使用 jstat 实时监控 GC 状态
+jstat -gcutil <pid> 1000 10   # 每 1 秒打印一次，共 10 次
+
+# 输出示例：
+# S0     S1     E      O      M     CCS    YGC     YGCT    FGC    FGCT     GCT
+# 0.00  43.75  56.23  32.18  94.35  91.22    157    2.312     2    0.489    2.801
+# S0/S1: Survivor 区占用率  E: Eden 占用率  O: Old 占用率
+# YGC: Young GC 次数  YGCT: Young GC 总耗时
+# FGC: Full GC 次数   FGCT: Full GC 总耗时
+```
+
+## 常见 GC 问题诊断
+
+### 频繁 Full GC
+
+```
+症状：应用周期性卡顿，jstat 显示 FGC 频繁
+```
+
+**可能原因与排查：**
+
+```bash
+# 1. 老年代空间不足：增大 -Xmx 或分析内存泄漏
+jmap -heap <pid>          # 查看堆各区域使用情况
+
+# 2. Metaspace 不足：类加载过多（如频繁部署、动态代理）
+jstat -gcmetacapacity <pid>
+
+# 3. 大量大对象直接进老年代
+-XX:G1HeapRegionSize=32m  # 调大 Region 大小，减少 Humongous 对象
+
+# 4. System.gc() 被显式调用
+-XX:+DisableExplicitGC    # 忽略显式 GC 调用
+```
+
+### OutOfMemoryError
+
+<Tabs>
+  <Tab title="Java heap space">
+    ```bash
+    # 错误：java.lang.OutOfMemoryError: Java heap space
+    # 原因：堆内存不够用
+    # 处理：
+    # 1. 增大 -Xmx
+    # 2. 生成堆转储，用 MAT 分析内存泄漏
+
+    # 自动生成堆转储
+    -XX:+HeapDumpOnOutOfMemoryError
+    -XX:HeapDumpPath=/tmp/heap-dump.hprof
+
+    # 手动生成
+    jmap -dump:format=b,file=heap.hprof <pid>
+    ```
+  </Tab>
+  <Tab title="Metaspace">
+    ```bash
+    # 错误：java.lang.OutOfMemoryError: Metaspace
+    # 原因：类加载过多，元空间不足
+    # 处理：
+    -XX:MaxMetaspaceSize=512m   # 增大 Metaspace 上限
+
+    # 排查哪些 ClassLoader 加载了大量类
+    jcmd <pid> VM.class_loader_stats
+    jcmd <pid> GC.class_stats
+    ```
+  </Tab>
+  <Tab title="GC overhead limit exceeded">
+    ```bash
+    # 错误：java.lang.OutOfMemoryError: GC overhead limit exceeded
+    # 原因：GC 耗时超过 98% 的时间，但回收的内存不足 2%
+    # 说明应用在 GC 上浪费了大量 CPU，基本无法正常运行
+    # 处理：分析内存泄漏，增大堆，或禁用此检查（不推荐）
+    -XX:-UseGCOverheadLimit
+    ```
+  </Tab>
+  <Tab title="Direct buffer memory">
+    ```bash
+    # 错误：java.lang.OutOfMemoryError: Direct buffer memory
+    # 原因：NIO 直接内存（ByteBuffer.allocateDirect）超出限制
+    # 处理：
+    -XX:MaxDirectMemorySize=2g   # 增大直接内存上限
+
+    # 检查直接内存使用
+    jcmd <pid> VM.native_memory
+    ```
+  </Tab>
+</Tabs>
+
+## 如何选择垃圾收集器
+
+```
+你的主要关注点是什么？
+    │
+    ├─── 最大吞吐量（批处理、科学计算）
+    │         └→ -XX:+UseParallelGC
+    │
+    ├─── 平衡吞吐量与延迟（通用 Web 应用）
+    │         └→ -XX:+UseG1GC（JDK9+ 默认）
+    │              + -XX:MaxGCPauseMillis=200
+    │
+    └─── 极低延迟（金融交易、实时系统）
+              └→ 堆 < 32GB：-XX:+UseG1GC + 小 Region
+                 堆 >= 32GB 或延迟 < 10ms：-XX:+UseZGC（JDK15+）
+```
+
+<Tip>
+  不要过早优化 GC。先用默认的 G1 GC，开启 GC 日志，在压测和生产环境中收集数据，再根据实际的停顿时间和吞吐量指标决定是否需要调整。
+</Tip>
+
+## 小结
+
+<Steps>
+  <Step title="理解对象生命周期">
+    大多数对象在 Eden 区创建，经过一两次 Minor GC 后死亡。减少大对象和长生命周期对象，可以降低老年代 GC 频率。
+  </Step>
+  <Step title="选择合适的收集器">
+    通用应用使用 G1 GC，有极致低延迟要求的应用考虑 ZGC（JDK 15+）。
+  </Step>
+  <Step title="开启 GC 日志">
+    生产环境始终开启 GC 日志（现代 JVM 开销极小），便于事后分析。
+  </Step>
+  <Step title="自动生成堆转储">
+    配置 `-XX:+HeapDumpOnOutOfMemoryError`，在 OOM 时自动保存堆快照，便于事后用 MAT 分析。
+  </Step>
+</Steps>

@@ -1,0 +1,287 @@
+---
+title: "Kafka 入门指南：消息队列核心概念与 Java 使用"
+sidebarTitle: "Kafka"
+description: "系统学习 Kafka 核心概念（Topic、Partition、Consumer Group）及 Java Producer/Consumer API 使用，掌握 Offset 管理与消息可靠性保障。"
+---
+
+Apache Kafka 是一个分布式流处理平台，以高吞吐、持久化存储和可回溯消费著称，广泛用于日志收集、实时数据管道、事件驱动架构等场景。
+
+---
+
+## 核心概念
+
+在写代码之前，先理解 Kafka 的关键术语：
+
+<CardGroup cols={2}>
+  <Card title="Broker" icon="server">
+    Kafka 集群中的一台服务器节点，负责存储和转发消息
+  </Card>
+  <Card title="Topic" icon="tag">
+    消息的逻辑分类，类似数据库中的表，生产者向 Topic 写入，消费者从 Topic 读取
+  </Card>
+  <Card title="Partition" icon="database">
+    Topic 的物理分片，每个 Partition 是一个有序、不可变的消息序列，是 Kafka 水平扩展的基础
+  </Card>
+  <Card title="Offset" icon="arrow-right">
+    每条消息在 Partition 中的唯一编号（从 0 开始递增），消费者通过 Offset 追踪进度
+  </Card>
+  <Card title="Consumer Group" icon="users">
+    一组消费者共同消费一个 Topic，每个 Partition 只会被组内一个消费者消费，实现并发消费
+  </Card>
+  <Card title="Producer" icon="paper-plane">
+    消息生产者，将消息发送到指定 Topic 的 Partition
+  </Card>
+</CardGroup>
+
+---
+
+## 添加依赖
+
+```xml pom.xml
+<dependency>
+    <groupId>org.apache.kafka</groupId>
+    <artifactId>kafka-clients</artifactId>
+    <version>3.5.1</version>
+</dependency>
+```
+
+---
+
+## Producer API（生产者）
+
+### 基础配置与发送消息
+
+```java
+import org.apache.kafka.clients.producer.*;
+import org.apache.kafka.common.serialization.StringSerializer;
+import java.util.Properties;
+
+public class KafkaProducerDemo {
+
+    public static void main(String[] args) throws Exception {
+        // 1. 配置生产者
+        Properties props = new Properties();
+        props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG,
+                  "localhost:9092");                       // Broker 地址
+        props.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG,
+                  StringSerializer.class.getName());       // Key 序列化
+        props.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG,
+                  StringSerializer.class.getName());       // Value 序列化
+        props.put(ProducerConfig.ACKS_CONFIG, "all");      // 确认模式（见下方说明）
+
+        // 2. 创建生产者
+        try (KafkaProducer<String, String> producer = new KafkaProducer<>(props)) {
+
+            String topic = "my-topic";
+
+            // 3. 发送消息（异步，回调通知结果）
+            for (int i = 0; i < 10; i++) {
+                String key   = "key-" + i;
+                String value = "消息内容-" + i;
+
+                ProducerRecord<String, String> record =
+                    new ProducerRecord<>(topic, key, value);
+
+                producer.send(record, (metadata, exception) -> {
+                    if (exception != null) {
+                        System.err.println("发送失败：" + exception.getMessage());
+                    } else {
+                        System.out.printf("发送成功：topic=%s, partition=%d, offset=%d%n",
+                            metadata.topic(),
+                            metadata.partition(),
+                            metadata.offset());
+                    }
+                });
+            }
+
+            // 4. 同步等待所有消息发送完毕
+            producer.flush();
+        }
+    }
+}
+```
+
+### acks 参数说明
+
+| `acks` 值 | 含义 | 可靠性 | 性能 |
+|-----------|-----|--------|------|
+| `0` | 不等待 Broker 确认，直接返回 | 最低 | 最高 |
+| `1` | 等待 Leader 写入成功后确认 | 中 | 中 |
+| `all` / `-1` | 等待所有 ISR 副本写入后确认 | 最高 | 最低 |
+
+### 发送到指定 Partition
+
+```java
+// 发送到指定 Partition（partition = 2）
+ProducerRecord<String, String> record =
+    new ProducerRecord<>("my-topic", 2, "key", "value");
+
+// 不指定 Partition，由 Key 的 hash 决定（同一 Key 总发往同一 Partition）
+ProducerRecord<String, String> record2 =
+    new ProducerRecord<>("my-topic", "order-123", "订单数据");
+```
+
+---
+
+## Consumer API（消费者）
+
+### 基础配置与消费消息
+
+```java
+import org.apache.kafka.clients.consumer.*;
+import org.apache.kafka.common.serialization.StringDeserializer;
+import java.time.Duration;
+
+public class KafkaConsumerDemo {
+
+    public static void main(String[] args) {
+        // 1. 配置消费者
+        Properties props = new Properties();
+        props.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG,
+                  "localhost:9092");
+        props.put(ConsumerConfig.GROUP_ID_CONFIG,
+                  "my-consumer-group");             // 消费者组 ID（关键！）
+        props.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG,
+                  StringDeserializer.class.getName());
+        props.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG,
+                  StringDeserializer.class.getName());
+        props.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG,
+                  "earliest");                      // 从最早消息开始消费
+        props.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false"); // 手动提交 Offset
+
+        // 2. 创建消费者并订阅 Topic
+        try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(props)) {
+            consumer.subscribe(List.of("my-topic"));
+
+            // 3. 循环拉取消息
+            while (true) {
+                // poll 拉取消息，最多等待 1 秒
+                ConsumerRecords<String, String> records =
+                    consumer.poll(Duration.ofMillis(1000));
+
+                for (ConsumerRecord<String, String> record : records) {
+                    System.out.printf("消费消息：topic=%s, partition=%d, offset=%d, key=%s, value=%s%n",
+                        record.topic(),
+                        record.partition(),
+                        record.offset(),
+                        record.key(),
+                        record.value());
+
+                    // 处理消息...
+                    processMessage(record.value());
+                }
+
+                // 4. 手动同步提交 Offset（处理完后再提交，保证 at-least-once）
+                if (!records.isEmpty()) {
+                    consumer.commitSync();
+                }
+            }
+        }
+    }
+}
+```
+
+### Offset 管理
+
+```java
+// 自动提交（at-most-once，可能丢消息）
+props.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "true");
+props.put(ConsumerConfig.AUTO_COMMIT_INTERVAL_MS_CONFIG, "1000"); // 每 1 秒提交
+
+// 手动同步提交（处理完后提交，at-least-once，推荐）
+consumer.commitSync();
+
+// 手动异步提交（性能更好，but 失败不重试）
+consumer.commitAsync((offsets, exception) -> {
+    if (exception != null) {
+        System.err.println("异步提交失败：" + exception.getMessage());
+    }
+});
+
+// 提交特定 Partition 的 Offset
+Map<TopicPartition, OffsetAndMetadata> offsetsToCommit = new HashMap<>();
+offsetsToCommit.put(
+    new TopicPartition("my-topic", 0),
+    new OffsetAndMetadata(record.offset() + 1)
+);
+consumer.commitSync(offsetsToCommit);
+```
+
+### `auto.offset.reset` 说明
+
+| 值 | 含义 |
+|----|-----|
+| `earliest` | 从该 Partition 最早的消息开始消费（适合首次启动） |
+| `latest` | 只消费新产生的消息（默认值） |
+| `none` | 如果没有已提交的 Offset 则抛出异常 |
+
+---
+
+## 消息可靠性语义
+
+| 语义 | 说明 | 实现方式 |
+|------|------|----------|
+| **至多一次（at-most-once）** | 消息可能丢失，不重复 | 自动提交 Offset，先提交后处理 |
+| **至少一次（at-least-once）** | 消息不丢失，可能重复 | 手动提交，先处理后提交（推荐）|
+| **精确一次（exactly-once）** | 不丢失、不重复 | 事务 API + 幂等 Producer |
+
+### 开启幂等 Producer（防重复）
+
+```java
+// 幂等性：同一条消息即使重试多次，也只写入一次
+props.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, "true");
+// 启用幂等后，acks 自动设为 all，retries 自动设为 MAX_INT
+```
+
+### Kafka 事务（精确一次）
+
+```java
+props.put(ProducerConfig.TRANSACTIONAL_ID_CONFIG, "my-transactional-id");
+
+KafkaProducer<String, String> producer = new KafkaProducer<>(props);
+producer.initTransactions();
+
+try {
+    producer.beginTransaction();
+    producer.send(new ProducerRecord<>("topic-a", "key", "value1"));
+    producer.send(new ProducerRecord<>("topic-b", "key", "value2"));
+    producer.commitTransaction();
+} catch (ProducerFencedException e) {
+    producer.close();
+} catch (KafkaException e) {
+    producer.abortTransaction();
+}
+```
+
+---
+
+## 常用配置速查表
+
+### 生产者配置
+
+| 配置项 | 说明 | 推荐值 |
+|--------|------|--------|
+| `bootstrap.servers` | Broker 地址列表 | `host1:9092,host2:9092` |
+| `acks` | 确认模式 | `all`（高可靠）|
+| `retries` | 失败重试次数 | `3` |
+| `batch.size` | 批量发送大小（字节） | `16384`（16KB）|
+| `linger.ms` | 发送前等待时间（凑批） | `5`（5ms）|
+| `compression.type` | 压缩算法 | `snappy` / `lz4` |
+| `max.block.ms` | `send()` 最长阻塞时间 | `60000`（60s）|
+
+### 消费者配置
+
+| 配置项 | 说明 | 推荐值 |
+|--------|------|--------|
+| `group.id` | 消费者组 ID | 业务标识字符串 |
+| `auto.offset.reset` | 无 Offset 时的策略 | `earliest` |
+| `enable.auto.commit` | 是否自动提交 | `false`（推荐手动）|
+| `max.poll.records` | 每次 `poll()` 最大记录数 | `500` |
+| `session.timeout.ms` | 消费者心跳超时 | `30000`（30s）|
+| `fetch.min.bytes` | 拉取最小字节数 | `1`（有数据就返回）|
+
+---
+
+<Tip>
+在生产环境中，消费者处理消息的逻辑一定要保证**幂等性**，即使同一条消息被消费多次，也不会产生副作用（例如重复扣款）。结合数据库唯一约束或业务去重表可以有效实现幂等消费。
+</Tip>

@@ -1,0 +1,328 @@
+---
+title: "Java 数组：一维、多维数组与 Arrays 工具类"
+sidebarTitle: "数组"
+description: "系统讲解 Java 数组的声明与初始化、一维与多维数组操作、数组遍历方式，以及 Arrays 工具类的 sort、binarySearch、fill、copyOf 等核心方法，附数组与 ArrayList 选型建议。"
+---
+
+数组（Array）是 Java 中最基础的数据结构，它在**连续的内存空间**中存储一组相同类型的元素。与集合（Collection）不同，数组的长度在创建时就固定下来，不能动态扩容。掌握数组的声明、初始化、遍历和常用操作，是学习 Java 集合框架前必须打好的基础。本文将带你全面掌握 Java 一维数组、多维数组，以及功能强大的 `java.util.Arrays` 工具类。
+
+---
+
+## 数组的声明与初始化
+
+Java 中有多种声明和初始化数组的方式：
+
+<Tabs>
+  <Tab title="静态初始化">
+    ```java
+    public class ArrayInitDemo {
+        public static void main(String[] args) {
+            // 声明的同时用字面量初始化（编译器自动推断长度）
+            int[]    numbers = {10, 20, 30, 40, 50};
+            String[] fruits  = {"apple", "banana", "orange"};
+            double[] prices  = {9.9, 19.8, 5.5};
+
+            System.out.println(numbers[0]); // 10（索引从 0 开始）
+            System.out.println(fruits[1]);  // banana
+            System.out.println(numbers.length); // 5（数组长度属性）
+        }
+    }
+    ```
+  </Tab>
+  <Tab title="动态初始化">
+    ```java
+    public class ArrayDynamicDemo {
+        public static void main(String[] args) {
+            // 先声明长度，元素自动赋默认值
+            int[]     nums    = new int[5];     // 默认值：0
+            double[]  doubles = new double[3];  // 默认值：0.0
+            boolean[] flags   = new boolean[4]; // 默认值：false
+            String[]  names   = new String[3];  // 默认值：null
+
+            // 手动赋值
+            nums[0] = 100;
+            nums[1] = 200;
+            names[0] = "Alice";
+
+            System.out.println(nums[0]);   // 100
+            System.out.println(nums[2]);   // 0（默认值）
+            System.out.println(names[1]);  // null（默认值）
+        }
+    }
+    ```
+  </Tab>
+  <Tab title="另一种声明风格">
+    ```java
+    // int arr[] 与 int[] arr 等价，但推荐将 [] 放在类型后面
+    int[] arr1 = new int[]{1, 2, 3}; // 完整写法
+    int[] arr2 = {4, 5, 6};          // 简写（只在声明时可用）
+
+    // 匿名数组：在需要传递数组的地方直接创建
+    printArray(new int[]{7, 8, 9});
+    ```
+  </Tab>
+</Tabs>
+
+<Warning>
+  数组索引从 `0` 开始，最大合法索引为 `length - 1`。访问越界会抛出 `ArrayIndexOutOfBoundsException`，这是 Java 中最常见的运行时异常之一。
+</Warning>
+
+---
+
+## 遍历数组
+
+Java 提供了多种遍历数组的方式，根据场景选择最合适的方式：
+
+```java
+public class ArrayIterateDemo {
+    public static void main(String[] args) {
+        int[] arr = {10, 20, 30, 40, 50};
+
+        // 方式一：普通 for 循环（可获取索引）
+        System.out.println("--- 普通 for ---");
+        for (int i = 0; i < arr.length; i++) {
+            System.out.printf("arr[%d] = %d%n", i, arr[i]);
+        }
+
+        // 方式二：增强 for（for-each，简洁，无法获取索引）
+        System.out.println("--- for-each ---");
+        for (int num : arr) {
+            System.out.print(num + " "); // 10 20 30 40 50
+        }
+        System.out.println();
+
+        // 方式三：Arrays.toString() 快速打印
+        System.out.println(java.util.Arrays.toString(arr)); // [10, 20, 30, 40, 50]
+
+        // 方式四：Java 8 Stream（函数式风格）
+        java.util.Arrays.stream(arr)
+            .filter(n -> n > 20)
+            .forEach(n -> System.out.print(n + " ")); // 30 40 50
+    }
+
+    static void printArray(int[] arr) {
+        System.out.println(java.util.Arrays.toString(arr));
+    }
+}
+```
+
+---
+
+## 多维数组
+
+Java 的多维数组本质上是"**数组的数组**"，最常用的是二维数组。
+
+### 二维数组
+
+```java
+public class Array2DDemo {
+    public static void main(String[] args) {
+        // 静态初始化二维数组
+        int[][] matrix = {
+            {1, 2, 3},
+            {4, 5, 6},
+            {7, 8, 9}
+        };
+
+        // 访问元素：matrix[行][列]
+        System.out.println(matrix[0][0]); // 1
+        System.out.println(matrix[1][2]); // 6
+        System.out.println(matrix[2][1]); // 8
+
+        // 遍历二维数组
+        for (int i = 0; i < matrix.length; i++) {
+            for (int j = 0; j < matrix[i].length; j++) {
+                System.out.printf("%-3d", matrix[i][j]);
+            }
+            System.out.println();
+        }
+        // 输出：
+        // 1  2  3
+        // 4  5  6
+        // 7  8  9
+
+        // 动态初始化二维数组
+        int[][] grid = new int[3][4]; // 3行4列，默认值为 0
+        grid[0][0] = 100;
+        grid[2][3] = 999;
+
+        // Java 支持"锯齿形数组"（每行长度可以不同）
+        int[][] jagged = new int[3][];
+        jagged[0] = new int[]{1};
+        jagged[1] = new int[]{2, 3};
+        jagged[2] = new int[]{4, 5, 6};
+        System.out.println(java.util.Arrays.deepToString(jagged));
+        // [[1], [2, 3], [4, 5, 6]]
+    }
+}
+```
+
+---
+
+## Arrays 工具类
+
+`java.util.Arrays` 提供了一组静态方法，涵盖排序、搜索、填充、复制等常见操作。
+
+### 排序：Arrays.sort
+
+```java
+import java.util.Arrays;
+
+public class ArraysSortDemo {
+    public static void main(String[] args) {
+        int[] nums = {5, 3, 8, 1, 9, 2, 7, 4, 6};
+
+        // 升序排序（原地修改，使用双轴快速排序）
+        Arrays.sort(nums);
+        System.out.println(Arrays.toString(nums)); // [1, 2, 3, 4, 5, 6, 7, 8, 9]
+
+        // 对部分区间排序 [fromIndex, toIndex)
+        int[] partial = {5, 3, 8, 1, 9};
+        Arrays.sort(partial, 1, 4); // 只排序索引 1~3
+        System.out.println(Arrays.toString(partial)); // [5, 1, 3, 8, 9]
+
+        // 对字符串数组排序（字典序）
+        String[] words = {"banana", "apple", "cherry", "date"};
+        Arrays.sort(words);
+        System.out.println(Arrays.toString(words)); // [apple, banana, cherry, date]
+
+        // 使用自定义比较器（逆序）
+        String[] desc = {"banana", "apple", "cherry"};
+        Arrays.sort(desc, (a, b) -> b.compareTo(a)); // 逆序排列
+        System.out.println(Arrays.toString(desc)); // [cherry, banana, apple]
+    }
+}
+```
+
+### 二分查找：Arrays.binarySearch
+
+```java
+import java.util.Arrays;
+
+public class ArraysBinarySearchDemo {
+    public static void main(String[] args) {
+        // ⚠️ 使用 binarySearch 前，数组必须已排序！
+        int[] sorted = {1, 3, 5, 7, 9, 11, 13};
+
+        int index = Arrays.binarySearch(sorted, 7);
+        System.out.println("找到 7 在索引：" + index); // 3
+
+        int notFound = Arrays.binarySearch(sorted, 6);
+        System.out.println("未找到 6：" + notFound);   // 负值（表示未找到）
+    }
+}
+```
+
+### 填充：Arrays.fill
+
+```java
+import java.util.Arrays;
+
+public class ArraysFillDemo {
+    public static void main(String[] args) {
+        int[] arr = new int[5];
+        Arrays.fill(arr, 42);
+        System.out.println(Arrays.toString(arr)); // [42, 42, 42, 42, 42]
+
+        // 只填充部分区间 [fromIndex, toIndex)
+        Arrays.fill(arr, 1, 4, 0);
+        System.out.println(Arrays.toString(arr)); // [42, 0, 0, 0, 42]
+
+        String[] strs = new String[3];
+        Arrays.fill(strs, "Java");
+        System.out.println(Arrays.toString(strs)); // [Java, Java, Java]
+    }
+}
+```
+
+### 复制：Arrays.copyOf 与 Arrays.copyOfRange
+
+```java
+import java.util.Arrays;
+
+public class ArraysCopyDemo {
+    public static void main(String[] args) {
+        int[] original = {10, 20, 30, 40, 50};
+
+        // copyOf：从头复制指定长度（长度可大于原数组，多余部分填 0）
+        int[] copy1 = Arrays.copyOf(original, 3);  // 截短
+        int[] copy2 = Arrays.copyOf(original, 7);  // 扩展
+        System.out.println(Arrays.toString(copy1)); // [10, 20, 30]
+        System.out.println(Arrays.toString(copy2)); // [10, 20, 30, 40, 50, 0, 0]
+
+        // copyOfRange：复制指定范围 [from, to)
+        int[] copy3 = Arrays.copyOfRange(original, 1, 4);
+        System.out.println(Arrays.toString(copy3)); // [20, 30, 40]
+
+        // System.arraycopy：底层高效复制（native 方法）
+        int[] dest = new int[5];
+        // 参数：源数组, 源起始索引, 目标数组, 目标起始索引, 复制长度
+        System.arraycopy(original, 1, dest, 2, 3);
+        System.out.println(Arrays.toString(dest)); // [0, 0, 20, 30, 40]
+    }
+}
+```
+
+### 其他常用方法
+
+```java
+import java.util.Arrays;
+import java.util.List;
+
+public class ArraysOtherDemo {
+    public static void main(String[] args) {
+        int[] a = {1, 2, 3, 4, 5};
+        int[] b = {1, 2, 3, 4, 5};
+        int[] c = {1, 2, 3, 4, 6};
+
+        // equals：比较两个数组内容是否相同
+        System.out.println(Arrays.equals(a, b)); // true
+        System.out.println(Arrays.equals(a, c)); // false
+
+        // deepEquals / deepToString：用于多维数组
+        int[][] m1 = {{1, 2}, {3, 4}};
+        int[][] m2 = {{1, 2}, {3, 4}};
+        System.out.println(Arrays.deepEquals(m1, m2));   // true
+        System.out.println(Arrays.deepToString(m1));     // [[1, 2], [3, 4]]
+
+        // asList：将数组转换为 List（注意：返回的 List 不支持 add/remove）
+        String[] arr = {"Java", "Python", "Go"};
+        List<String> list = Arrays.asList(arr);
+        System.out.println(list); // [Java, Python, Go]
+        list.set(0, "Kotlin");    // 可以修改元素
+        System.out.println(list); // [Kotlin, Python, Go]
+        // list.add("Rust");      // ❌ 会抛出 UnsupportedOperationException
+
+        // stream：将数组转换为 Stream（JDK 8+）
+        int sum = Arrays.stream(a).sum();
+        System.out.println("数组元素之和：" + sum); // 15
+    }
+}
+```
+
+---
+
+## 数组 vs ArrayList：如何选择？
+
+<CardGroup cols={2}>
+  <Card title="使用数组" icon="table">
+    - 元素数量固定且已知
+    - 存储基本类型（避免装箱开销）
+    - 对性能要求极高的底层计算
+    - 与某些 API（如矩阵运算）交互
+  </Card>
+  <Card title="使用 ArrayList" icon="list">
+    - 元素数量动态变化
+    - 需要频繁增删元素
+    - 需要使用集合框架的丰富方法
+    - 需要与 Stream API 协作
+  </Card>
+</CardGroup>
+
+| 特性 | 数组 `Array` | 动态列表 `ArrayList` |
+|------|-------------|---------------------|
+| **长度** | 固定 | 动态扩容 |
+| **基本类型** | ✅ 直接存储 | ❌ 自动装箱为包装类 |
+| **性能** | 更高（连续内存） | 略低（扩容、装箱） |
+| **方法** | 仅 `length` 属性 | 丰富的 API |
+| **类型安全** | 编译时检查 | 泛型保证 |

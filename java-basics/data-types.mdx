@@ -1,0 +1,249 @@
+---
+title: "Java 数据类型完全指南：基本类型与引用类型"
+sidebarTitle: "数据类型"
+description: "全面讲解 Java 8 种基本数据类型、包装类、自动装箱与拆箱、类型转换（隐式与强制）及数字字面量下划线分隔写法，附完整代码示例。"
+---
+
+Java 是一门强类型语言，每一个变量在使用前都必须声明其数据类型。Java 的数据类型分为两大类：**基本数据类型（Primitive Types）** 和 **引用数据类型（Reference Types）**。理解它们的区别与联系，是掌握 Java 内存模型和编写高效代码的必要前提。本文将带你逐一剖析 Java 的 8 种基本类型、对应的包装类，以及自动装箱、类型转换等核心概念。
+
+---
+
+## 基本数据类型
+
+Java 共有 **8 种基本数据类型**，可以分为 4 组：
+
+| 类型 | 关键字 | 占用内存 | 默认值 | 取值范围 |
+|------|--------|---------|--------|----------|
+| 字节型 | `byte` | 1 字节（8 位） | `0` | -128 ~ 127 |
+| 短整型 | `short` | 2 字节（16 位） | `0` | -32,768 ~ 32,767 |
+| 整型 | `int` | 4 字节（32 位） | `0` | -2³¹ ~ 2³¹-1（约 ±21 亿） |
+| 长整型 | `long` | 8 字节（64 位） | `0L` | -2⁶³ ~ 2⁶³-1 |
+| 单精度浮点 | `float` | 4 字节（32 位） | `0.0f` | ±1.4E-45 ~ ±3.4E+38 |
+| 双精度浮点 | `double` | 8 字节（64 位） | `0.0d` | ±4.9E-324 ~ ±1.7E+308 |
+| 字符型 | `char` | 2 字节（16 位） | `'\u0000'` | 0 ~ 65,535（Unicode） |
+| 布尔型 | `boolean` | 视 JVM 实现 | `false` | `true` / `false` |
+
+<Note>
+  基本类型的变量直接存储**值本身**（存放在栈内存中），而不是对象的引用。因此基本类型的操作效率高于引用类型。
+</Note>
+
+### 整数类型示例
+
+```java
+public class PrimitiveDemo {
+    public static void main(String[] args) {
+        byte  b  = 100;
+        short s  = 10000;
+        int   i  = 100_000;       // 下划线分隔，提升可读性（JDK 7+）
+        long  l  = 9_999_999_999L; // long 字面量需加后缀 L
+
+        // 不同进制的整数字面量
+        int decimal = 26;          // 十进制
+        int hex     = 0x1A;        // 十六进制（0x 前缀）
+        int binary  = 0b0001_1010; // 二进制（0b 前缀，JDK 7+）
+
+        System.out.println(decimal); // 26
+        System.out.println(hex);     // 26
+        System.out.println(binary);  // 26
+    }
+}
+```
+
+### 浮点类型示例
+
+```java
+public class FloatDemo {
+    public static void main(String[] args) {
+        float  f = 3.14_15F;  // float 字面量需加后缀 F 或 f
+        double d = 3.141592653589793; // double 是默认浮点类型
+
+        // 浮点数精度问题
+        System.out.println(0.1 + 0.2); // 输出 0.30000000000000004，非精确结果！
+
+        // 需要精确计算时，请使用 BigDecimal
+        java.math.BigDecimal bd1 = new java.math.BigDecimal("0.1");
+        java.math.BigDecimal bd2 = new java.math.BigDecimal("0.2");
+        System.out.println(bd1.add(bd2)); // 输出 0.3
+    }
+}
+```
+
+<Warning>
+  浮点数不能用于精确的金融计算！如需处理货币金额，请使用 `java.math.BigDecimal`，并通过字符串构造以避免精度损失。
+</Warning>
+
+### char 与 boolean 示例
+
+```java
+public class CharBooleanDemo {
+    public static void main(String[] args) {
+        char letter = 'A';
+        char unicode = '\u0041';       // Unicode 写法，等价于 'A'
+        char digit = '9';
+
+        System.out.println(letter);    // A
+        System.out.println((int) letter); // 65，char 可直接转为 int
+
+        boolean isJavaFun  = true;
+        boolean isFishTasty = false;
+        System.out.println(isJavaFun);    // true
+        System.out.println(!isFishTasty); // true
+    }
+}
+```
+
+---
+
+## 数字字面量下划线（JDK 7+）
+
+从 JDK 7 起，你可以在数字字面量中使用 `_` 分隔符来提升可读性。`_` 不会影响数值本身。
+
+```java
+long creditCard = 1234_5678_9012_3456L; // 信用卡号
+long socialSecurity = 999_99_9999L;     // 社会安全号码
+float pi = 3.14_15F;                    // 圆周率
+long maxLong = 0x7fff_ffff_ffff_ffffL;  // 十六进制
+byte flags = 0b0010_0101;               // 二进制标志位
+```
+
+---
+
+## 引用数据类型
+
+引用类型包括**类（Class）**、**接口（Interface）**、**数组（Array）** 等。引用类型的变量存储的是**对象在堆内存中的地址（引用）**，而非对象本身。
+
+```java
+String name = "Java Notes";  // String 是引用类型
+int[]  arr  = {1, 2, 3};     // 数组是引用类型
+```
+
+---
+
+## 包装类（Wrapper Classes）
+
+Java 为每种基本类型都提供了对应的**包装类**，包装类是真正的对象，可以使用在泛型、集合等只支持对象的场景中。
+
+| 基本类型 | 包装类 |
+|---------|--------|
+| `byte` | `Byte` |
+| `short` | `Short` |
+| `int` | `Integer` |
+| `long` | `Long` |
+| `float` | `Float` |
+| `double` | `Double` |
+| `char` | `Character` |
+| `boolean` | `Boolean` |
+
+```java
+public class WrapperDemo {
+    public static void main(String[] args) {
+        // 包装类提供了丰富的工具方法
+        int  maxInt   = Integer.MAX_VALUE;  // 2147483647
+        int  minInt   = Integer.MIN_VALUE;  // -2147483648
+        int  parsed   = Integer.parseInt("42");   // 字符串转 int
+        String binary = Integer.toBinaryString(26); // "11010"
+        String hex    = Integer.toHexString(255);   // "ff"
+
+        System.out.println(maxInt);  // 2147483647
+        System.out.println(parsed);  // 42
+        System.out.println(binary);  // 11010
+        System.out.println(hex);     // ff
+    }
+}
+```
+
+---
+
+## 自动装箱与拆箱（Auto-boxing / Unboxing）
+
+**自动装箱**：基本类型自动转换为对应包装类对象。  
+**自动拆箱**：包装类对象自动转换为对应基本类型。
+
+这个过程由编译器自动完成，背后调用的是 `Integer.valueOf()` 和 `Integer.intValue()` 等方法。
+
+```java
+public class AutoBoxingDemo {
+    public static void main(String[] args) {
+        // 自动装箱：int -> Integer
+        Integer boxed = 100;       // 等价于 Integer.valueOf(100)
+
+        // 自动拆箱：Integer -> int
+        int unboxed = boxed;       // 等价于 boxed.intValue()
+
+        // 集合中只能存储对象，自动装箱让基本类型也能放入集合
+        java.util.List<Integer> list = new java.util.ArrayList<>();
+        list.add(1);  // int 自动装箱为 Integer
+        list.add(2);
+        int sum = list.get(0) + list.get(1); // Integer 自动拆箱为 int
+        System.out.println(sum); // 3
+
+        // ⚠️ 整数缓存陷阱：Integer 缓存 -128 ~ 127 范围内的值
+        Integer a = 127;
+        Integer b = 127;
+        System.out.println(a == b);  // true（使用缓存，同一对象）
+
+        Integer c = 128;
+        Integer d = 128;
+        System.out.println(c == d);  // false（超出缓存范围，不同对象）
+        System.out.println(c.equals(d)); // true（值相等）
+    }
+}
+```
+
+<Warning>
+  比较两个 `Integer` 对象时，永远使用 `.equals()` 方法，而不是 `==`。`==` 比较的是对象引用（内存地址），只在 -128 ~ 127 的缓存范围内才会返回 `true`。
+</Warning>
+
+---
+
+## 类型转换
+
+### 隐式类型转换（宽化转换）
+
+从"小"类型自动向"大"类型转换，不会损失精度，编译器自动完成。
+
+```
+byte → short → int → long → float → double
+                char ↗
+```
+
+```java
+public class WideningDemo {
+    public static void main(String[] args) {
+        byte   b = 42;
+        short  s = b;   // byte -> short，自动转换
+        int    i = s;   // short -> int，自动转换
+        long   l = i;   // int -> long，自动转换
+        float  f = l;   // long -> float，自动转换
+        double d = f;   // float -> double，自动转换
+
+        System.out.println(d); // 42.0
+    }
+}
+```
+
+### 显式类型转换（窄化转换）
+
+从"大"类型转换为"小"类型，可能**损失精度或数据**，需要显式强制转换。
+
+```java
+public class NarrowingDemo {
+    public static void main(String[] args) {
+        double d = 9.99;
+        int    i = (int) d;  // 强制转换，截断小数部分
+        System.out.println(i); // 9，不是四舍五入！
+
+        int bigInt = 300;
+        byte  b    = (byte) bigInt; // 300 超出 byte 范围（-128~127），数据溢出
+        System.out.println(b); // 44（300 % 256 = 44）
+
+        long   l = 123456789L;
+        int    j = (int) l;    // long -> int，高位被截断
+        System.out.println(j); // 123456789（此例未溢出）
+    }
+}
+```
+
+<Tip>
+  在进行窄化转换前，建议先检查数值是否在目标类型的范围内，避免因溢出产生难以调试的 Bug。
+</Tip>

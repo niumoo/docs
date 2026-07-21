@@ -1,0 +1,303 @@
+---
+title: "Arthas 使用指南：Java 线上问题诊断利器"
+sidebarTitle: "Arthas"
+description: "全面介绍阿里巴巴开源 Java 诊断工具 Arthas 的安装、核心命令与线上诊断实战，无需重启 JVM 即可排查问题。"
+---
+
+在生产环境排查 Java 问题时，你通常面临这样的困境：不能重启服务（会影响用户），不能修改代码重新发布（耗时且有风险），又需要看到运行时的内部状态。**Arthas** 是阿里巴巴开源的 Java 诊断工具，它可以**动态 Attach 到运行中的 JVM**，提供方法调用监控、反编译、OGNL 表达式求值等强大功能，成为大量互联网公司处理线上问题的标准工具。
+
+## 什么是 Arthas
+
+Arthas 基于 Java Agent + Instrumentation 机制实现，能够在不重启 JVM、不修改代码的情况下：
+
+- 实时查看系统运行状态（CPU、内存、线程）
+- 反编译运行中的 `.class` 文件（确认代码是否正确部署）
+- 监视方法的入参、返回值和异常
+- 追踪方法调用链路及每个步骤的耗时
+- 执行任意 OGNL 表达式，读取/修改对象字段值
+- 检测死锁、生成 heap dump
+
+## 安装与连接
+
+### 快速安装（arthas-boot）
+
+```bash
+# 下载 arthas-boot.jar（一键启动脚本）
+curl -O https://arthas.aliyun.com/arthas-boot.jar
+
+# 启动 Arthas（会列出可供 Attach 的 Java 进程）
+java -jar arthas-boot.jar
+```
+
+启动后，Arthas 会显示当前机器上所有 Java 进程列表，输入对应编号即可 Attach：
+
+```
+[INFO] arthas-boot version: 3.7.2
+[INFO] Found existing java process, please choose one and input the serial number of the process, eg : 1. Then hit ENTER.
+* [1]: 12345 com.wdbyte.MyApplication
+  [2]: 23456 org.apache.catalina.startup.Bootstrap
+```
+
+输入 `1` 后，Arthas 完成 Attach，进入交互式命令行：
+
+```
+                   ___
+                  Arthas
+            https://arthas.aliyun.com
+...
+[arthas@12345]$
+```
+
+### 指定 PID 直接连接
+
+```bash
+# 如果已知 PID，直接连接，不显示进程列表
+java -jar arthas-boot.jar 12345
+```
+
+### Web Console（浏览器访问）
+
+```bash
+# 以 Web 模式启动，默认监听 127.0.0.1:8563
+java -jar arthas-boot.jar --target-ip 0.0.0.0
+
+# 然后在浏览器访问
+# http://<server-ip>:8563
+```
+
+<Note>
+开启 `--target-ip 0.0.0.0` 时，所有网络接口都可以访问 Arthas Web Console，生产环境请配合防火墙限制访问来源。
+</Note>
+
+## 核心命令速查表
+
+| 命令 | 用途 | 常用示例 |
+|------|------|---------|
+| `dashboard` | 实时查看系统资源与线程状态 | `dashboard -i 2000`（每 2 秒刷新） |
+| `thread` | 查看线程信息，检测死锁 | `thread -b`（检测死锁） |
+| `jad` | 反编译指定类 | `jad com.wdbyte.OrderService` |
+| `watch` | 监视方法的入参、返回值、异常 | `watch com.wdbyte.OrderService processOrder '{params,returnObj}' -x 3` |
+| `trace` | 方法调用链路追踪及耗时 | `trace com.wdbyte.OrderService processOrder` |
+| `stack` | 查看方法被调用的调用路径 | `stack com.wdbyte.OrderService processOrder` |
+| `tt` | 记录方法调用现场并回放 | `tt -t com.wdbyte.OrderService processOrder` |
+| `monitor` | 方法执行周期性统计（成功率、耗时） | `monitor -c 5 com.wdbyte.OrderService processOrder` |
+| `ognl` | 执行 OGNL 表达式 | `ognl '@System@getProperty("java.version")'` |
+| `classloader` | 查看 ClassLoader 信息 | `classloader -l` |
+| `heapdump` | 生成 heap dump 文件 | `heapdump /tmp/heap.hprof` |
+| `sc` | 搜索已加载的类 | `sc com.wdbyte.*` |
+| `sm` | 搜索类的方法 | `sm com.wdbyte.OrderService *` |
+| `redefine` | 热更新类（替换 .class 文件） | `redefine /tmp/OrderService.class` |
+
+## 命令详解与示例
+
+### `dashboard`：系统全景视图
+
+```bash
+[arthas@12345]$ dashboard
+```
+
+输出示例（实时刷新）：
+
+```
+ID    NAME                     GROUP        PRIORITY  STATE     %CPU   TIME   INTERRUPTED DAEMON
+17    pool-1-thread-1          main         5         WAITING   0.0    0:0    false       false
+18    pool-1-thread-2          main         5         RUNNABLE  85.3   0:2    false       false
+
+Memory               used    total    max     usage
+heap                 156M    512M     1024M   15.23%
+  eden_space         80M     170M     681M    11.75%
+  survivor_space     5M      21M      85M     5.88%
+  old_gen            71M     341M     682M    10.41%
+nonheap              67M     70M      -1      -
+
+Runtime
+os.name                Mac OS X
+java.version           11.0.21
+```
+
+### `thread`：线程排查
+
+```bash
+# 查看所有线程
+[arthas@12345]$ thread
+
+# 查看最占 CPU 的前 5 个线程
+[arthas@12345]$ thread -n 5
+
+# 检测死锁（自动输出死锁信息）
+[arthas@12345]$ thread -b
+
+# 查看指定线程的详细堆栈（线程 ID=18）
+[arthas@12345]$ thread 18
+```
+
+输出死锁信息示例：
+
+```
+"Thread-A" Id=11 BLOCKED on java.lang.Object@2a139a55 owned by "Thread-B" Id=12
+  waiting to lock monitor(object reference: java.lang.Object@2a139a55, owner thread id: 12)
+```
+
+### `jad`：反编译确认部署代码
+
+当你怀疑线上代码版本不对时，`jad` 可以直接反编译 JVM 中加载的 `.class` 文件：
+
+```bash
+# 反编译整个类
+[arthas@12345]$ jad com.wdbyte.OrderService
+
+# 只反编译特定方法（减少输出量）
+[arthas@12345]$ jad com.wdbyte.OrderService processOrder
+```
+
+### `watch`：监视方法运行时数据
+
+`watch` 是使用最频繁的命令，可以在方法执行时捕获入参、返回值和异常：
+
+```bash
+# 基本语法
+# watch <类名> <方法名> <观察表达式> [条件过滤] [选项]
+
+# 监视 processOrder 方法的入参和返回值，对象展开深度为 3
+[arthas@12345]$ watch com.wdbyte.OrderService processOrder '{params,returnObj}' -x 3
+
+# 只在方法抛出异常时触发，打印异常信息
+[arthas@12345]$ watch com.wdbyte.OrderService processOrder '{params,throwExp}' -e
+
+# 只在方法返回后触发（默认是进入方法前）
+[arthas@12345]$ watch com.wdbyte.OrderService processOrder returnObj -b false -s true
+
+# 条件过滤：只监视第一个参数 orderId 以 "ORD-" 开头的调用
+[arthas@12345]$ watch com.wdbyte.OrderService processOrder '{params,returnObj}' \
+  'params[0].startsWith("ORD-")' -x 2
+```
+
+<Tip>
+观察表达式使用 OGNL 语法。常用变量包括：`params`（参数数组）、`returnObj`（返回值）、`throwExp`（异常对象）、`target`（当前对象 this）、`clazz`（当前类）。
+</Tip>
+
+### `trace`：调用链路追踪
+
+当某个方法响应慢，但不知道是哪个子调用造成时，`trace` 可以列出调用树和每个节点的耗时：
+
+```bash
+# 追踪 processOrder 方法的完整调用链路
+[arthas@12345]$ trace com.wdbyte.OrderService processOrder
+
+# 只显示耗时超过 100ms 的调用（减少输出噪音）
+[arthas@12345]$ trace com.wdbyte.OrderService processOrder '#cost > 100'
+```
+
+输出示例：
+
+```
+---[5.35ms] com.wdbyte.OrderService:processOrder()
+   +---[0.1ms] com.wdbyte.OrderValidator:validate()
+   +---[4.8ms] com.wdbyte.InventoryService:deductStock()  ← 耗时集中在这里
+   |   +---[4.5ms] com.wdbyte.db.InventoryRepository:update()
+   `---[0.2ms] com.wdbyte.EventPublisher:publish()
+```
+
+### `tt`（TimeTunnel）：时间隧道，记录与回放
+
+`tt` 可以记录方法的每次调用快照，事后可以重新回放，非常适合复现偶现的线上问题：
+
+```bash
+# 开始记录 processOrder 的调用（最多记录 100 次）
+[arthas@12345]$ tt -t com.wdbyte.OrderService processOrder -n 100
+
+# 查看已记录的调用列表
+[arthas@12345]$ tt -l
+
+# 查看指定记录（INDEX=1000）的详细信息
+[arthas@12345]$ tt -i 1000
+
+# 重新执行指定记录（用原来的入参重新调用方法）
+[arthas@12345]$ tt -i 1000 -p
+```
+
+### `ognl`：执行 OGNL 表达式
+
+`ognl` 命令允许你在运行时执行任意 Java 代码，读取 Spring Bean、修改静态变量、调用任意方法：
+
+```java
+// 查看 JVM 版本
+[arthas@12345]$ ognl '@System@getProperty("java.version")'
+
+// 获取 Spring ApplicationContext 中的 Bean（需要先找到 ApplicationContext 的静态引用）
+[arthas@12345]$ ognl '#ctx=@com.wdbyte.App@applicationContext, #ctx.getBean("orderService")'
+
+// 读取某个 Bean 的字段值
+[arthas@12345]$ ognl '@com.wdbyte.config.AppConfig@instance.maxRetryCount'
+
+// 动态修改静态配置（临时生效，重启后恢复）
+[arthas@12345]$ ognl '@com.wdbyte.config.AppConfig@instance.maxRetryCount=5'
+```
+
+### `heapdump`：生成 Heap Dump
+
+```bash
+# 生成 heap dump（文件较大，注意磁盘空间）
+[arthas@12345]$ heapdump /tmp/myapp-heap.hprof
+
+# 只 dump 存活对象（文件更小，分析更清晰）
+[arthas@12345]$ heapdump --live /tmp/myapp-live-heap.hprof
+```
+
+生成后可以用 JMC、MAT（Eclipse Memory Analyzer）或 VisualVM 分析。
+
+## 常见诊断场景实战
+
+### 场景 1：CPU 飙高排查
+
+```bash
+# 第一步：找到最耗 CPU 的线程
+[arthas@12345]$ thread -n 3
+
+# 输出示例：
+# "pool-1-thread-2" Id=18 RUNNABLE, cpu-usage=85.3%
+#   at com.wdbyte.OrderService.processOrder(OrderService.java:42)
+
+# 第二步：追踪该方法的调用链路
+[arthas@12345]$ trace com.wdbyte.OrderService processOrder '#cost > 10'
+```
+
+### 场景 2：接口响应慢，定位慢调用
+
+```bash
+# 追踪入口方法，只显示超过 200ms 的调用
+[arthas@12345]$ trace com.wdbyte.api.OrderController createOrder '#cost > 200'
+
+# 如果看到某个子方法耗时长，进一步追踪该方法
+[arthas@12345]$ trace com.wdbyte.service.InventoryService deductStock '#cost > 100'
+```
+
+### 场景 3：验证线上代码是否正确部署
+
+```bash
+# 反编译确认代码版本
+[arthas@12345]$ jad com.wdbyte.OrderService processOrder
+
+# 查看类的加载信息（确认是哪个 jar 包里的）
+[arthas@12345]$ sc -d com.wdbyte.OrderService
+```
+
+### 场景 4：偶现的 NPE，捕获现场参数
+
+```bash
+# 只在抛出异常时捕获，打印入参
+[arthas@12345]$ watch com.wdbyte.OrderService processOrder \
+  '{params, throwExp}' -e -x 3
+```
+
+## 退出 Arthas
+
+```bash
+# 只退出 Arthas 交互式命令行，不影响目标 JVM
+[arthas@12345]$ quit
+
+# 停止 Arthas（从目标 JVM Detach 并关闭 Arthas 服务）
+[arthas@12345]$ stop
+```
+
+Arthas 是每个 Java 开发者和运维工程师的必备技能。在面对线上问题时，它能帮助你在几分钟内定位原本需要几小时才能找到的根因，大幅缩短故障恢复时间（MTTR）。

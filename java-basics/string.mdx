@@ -1,0 +1,328 @@
+---
+title: "Java String 字符串操作完全教程"
+sidebarTitle: "String"
+description: "全面讲解 Java String 不可变性、常用方法、String.join、String.format、StringBuilder 与 StringBuffer 的区别，以及字符串拼接性能比较，附完整代码示例。"
+---
+
+字符串（String）是 Java 程序中使用最频繁的数据类型之一。在 Java 中，`String` 是一个**不可变的（Immutable）**引用类型，每次对字符串的"修改"实际上都会创建一个新的 `String` 对象。理解字符串的不可变性、常用操作方法，以及何时应该使用 `StringBuilder` 代替 `String` 进行拼接，对于写出高效、正确的 Java 代码至关重要。本文将带你系统掌握 Java 字符串的方方面面。
+
+---
+
+## String 的不可变性
+
+`String` 对象一旦创建，其内容就无法修改。任何"修改"字符串的操作都会返回一个新的 `String` 对象，原始对象保持不变。
+
+```java
+public class StringImmutableDemo {
+    public static void main(String[] args) {
+        String s = "Hello";
+        System.out.println(System.identityHashCode(s)); // 假设输出 123456
+
+        s = s + ", World";  // 创建了新的字符串，s 现在指向新对象
+        System.out.println(System.identityHashCode(s)); // 不同的哈希码
+
+        // 字符串字面量存放在字符串常量池中
+        String s1 = "Java";
+        String s2 = "Java";
+        String s3 = new String("Java");
+
+        System.out.println(s1 == s2);       // true（同一个常量池对象）
+        System.out.println(s1 == s3);       // false（s3 是堆上新对象）
+        System.out.println(s1.equals(s3));  // true（值相同）
+    }
+}
+```
+
+<Warning>
+  比较字符串内容时，始终使用 `.equals()` 方法，而不是 `==`。`==` 比较的是内存地址（引用是否相同），而 `.equals()` 比较的是字符串的实际内容。
+</Warning>
+
+---
+
+## 创建字符串的方式
+
+```java
+public class StringCreationDemo {
+    public static void main(String[] args) {
+        // 方式一：字符串字面量（推荐，利用常量池缓存）
+        String s1 = "Hello, Java Notes";
+
+        // 方式二：new 关键字（在堆上创建新对象，不推荐用于字面量）
+        String s2 = new String("Hello, Java Notes");
+
+        // 方式三：字符数组转换
+        char[] chars = {'H', 'e', 'l', 'l', 'o'};
+        String s3 = new String(chars);  // "Hello"
+
+        // 方式四：String.valueOf 转换其他类型
+        String s4 = String.valueOf(42);     // "42"
+        String s5 = String.valueOf(3.14);   // "3.14"
+        String s6 = String.valueOf(true);   // "true"
+
+        System.out.println(s3); // Hello
+        System.out.println(s4); // 42
+    }
+}
+```
+
+---
+
+## 常用字符串方法
+
+### 长度与字符访问
+
+```java
+public class StringMethodsDemo {
+    public static void main(String[] args) {
+        String str = "Hello, Java Notes!";
+
+        // 长度
+        System.out.println(str.length());        // 18
+
+        // 访问指定索引的字符（索引从 0 开始）
+        System.out.println(str.charAt(0));       // H
+        System.out.println(str.charAt(7));       // J
+
+        // 是否为空
+        System.out.println("".isEmpty());        // true
+        System.out.println("  ".isEmpty());      // false
+        System.out.println("  ".isBlank());      // true（JDK 11+，空白字符也算空）
+    }
+}
+```
+
+### 查找与判断
+
+```java
+public class StringSearchDemo {
+    public static void main(String[] args) {
+        String str = "Hello, Java Notes!";
+
+        // indexOf：返回第一次出现的索引，未找到返回 -1
+        System.out.println(str.indexOf('a'));         // 9
+        System.out.println(str.indexOf("Java"));      // 7
+        System.out.println(str.lastIndexOf('a'));      // 12
+
+        // contains：是否包含子串
+        System.out.println(str.contains("Java"));     // true
+        System.out.println(str.contains("Python"));   // false
+
+        // startsWith / endsWith
+        System.out.println(str.startsWith("Hello"));  // true
+        System.out.println(str.endsWith("!"));        // true
+
+        // 匹配正则表达式
+        System.out.println("12345".matches("\\d+"));  // true
+    }
+}
+```
+
+### 截取与替换
+
+```java
+public class StringManipDemo {
+    public static void main(String[] args) {
+        String str = "Hello, Java Notes!";
+
+        // substring：截取子串
+        System.out.println(str.substring(7));      // Java Notes!（从索引 7 到末尾）
+        System.out.println(str.substring(7, 11));  // Java（[7, 11) 左闭右开）
+
+        // replace：替换字符或子串（返回新字符串，原串不变）
+        System.out.println(str.replace('l', 'L'));                  // HeLLo, Java Notes!
+        System.out.println(str.replace("Java", "Python"));         // Hello, Python Notes!
+        System.out.println(str.replaceAll("[aeiou]", "*"));         // H*ll*, J*v* N*t*s!（正则替换）
+        System.out.println(str.replaceFirst("[A-Z]", "-"));         // -ello, Java Notes!
+
+        // trim / strip：去除首尾空白
+        String spaced = "   Hello   ";
+        System.out.println(spaced.trim());          // "Hello"（去除 ASCII 空白）
+        System.out.println(spaced.strip());         // "Hello"（JDK 11+，支持 Unicode 空白）
+        System.out.println(spaced.stripLeading());  // "Hello   "（JDK 11+，只去左侧）
+        System.out.println(spaced.stripTrailing()); // "   Hello"（JDK 11+，只去右侧）
+
+        // split：按分隔符拆分为数组
+        String csv = "apple,banana,orange,grape";
+        String[] fruits = csv.split(",");
+        for (String f : fruits) {
+            System.out.print(f + " "); // apple banana orange grape
+        }
+    }
+}
+```
+
+### 大小写转换
+
+```java
+String str = "Hello, Java Notes!";
+System.out.println(str.toUpperCase()); // HELLO, JAVA NOTES!
+System.out.println(str.toLowerCase()); // hello, java notes!
+```
+
+### 比较方法
+
+```java
+public class StringCompareDemo {
+    public static void main(String[] args) {
+        String s1 = "apple";
+        String s2 = "Apple";
+
+        System.out.println(s1.equals(s2));              // false（区分大小写）
+        System.out.println(s1.equalsIgnoreCase(s2));    // true（忽略大小写）
+        System.out.println(s1.compareTo(s2));           // 32（'a'-'A' = 32）
+        System.out.println(s1.compareToIgnoreCase(s2)); // 0（相等）
+    }
+}
+```
+
+---
+
+## 字符串格式化
+
+<Tabs>
+  <Tab title="String.format">
+    ```java
+    public class StringFormatDemo {
+        public static void main(String[] args) {
+            String name  = "Alice";
+            int    age   = 28;
+            double score = 95.5;
+
+            // String.format（类似 C 的 printf 格式）
+            String msg = String.format("姓名：%s，年龄：%d，成绩：%.1f", name, age, score);
+            System.out.println(msg); // 姓名：Alice，年龄：28，成绩：95.5
+
+            // 常用格式说明符
+            System.out.println(String.format("%10s",  "hello")); // 右对齐，宽度10
+            System.out.println(String.format("%-10s", "hello")); // 左对齐，宽度10
+            System.out.println(String.format("%05d",  42));      // 用0填充，宽度5 → 00042
+            System.out.println(String.format("%,.2f", 1234567.89)); // 千分位 → 1,234,567.89
+        }
+    }
+    ```
+  </Tab>
+  <Tab title="formatted() Java 15+">
+    ```java
+    public class FormattedDemo {
+        public static void main(String[] args) {
+            // JDK 15+ 的实例方法，功能与 String.format 相同
+            String result = "姓名：%s，年龄：%d".formatted("Bob", 25);
+            System.out.println(result); // 姓名：Bob，年龄：25
+
+            // 更简洁，避免重复写 String.format
+            double pi = Math.PI;
+            System.out.println("π ≈ %.4f".formatted(pi)); // π ≈ 3.1416
+        }
+    }
+    ```
+  </Tab>
+</Tabs>
+
+---
+
+## String.join 与字符串拼接
+
+```java
+import java.util.List;
+
+public class StringJoinDemo {
+    public static void main(String[] args) {
+        // String.join：用指定分隔符连接多个字符串（JDK 8+）
+        String result1 = String.join(", ", "apple", "banana", "orange");
+        System.out.println(result1); // apple, banana, orange
+
+        // 连接集合中的元素
+        List<String> list = List.of("Java", "Python", "Go");
+        String result2 = String.join(" | ", list);
+        System.out.println(result2); // Java | Python | Go
+
+        // 使用 + 拼接（少量字符串时可用，性能够用）
+        String a = "Hello";
+        String b = "World";
+        String c = a + ", " + b + "!"; // 编译器会优化为 StringBuilder
+        System.out.println(c); // Hello, World!
+    }
+}
+```
+
+---
+
+## StringBuilder — 可变字符串
+
+`StringBuilder` 是可变的字符序列，专门用于需要频繁修改字符串的场景（如循环拼接）。它与 `String` 最大的区别是：对 `StringBuilder` 的修改是**在原对象上进行的**，不会创建新对象。
+
+```java
+public class StringBuilderDemo {
+    public static void main(String[] args) {
+        StringBuilder sb = new StringBuilder();
+
+        sb.append("Hello");          // 追加
+        sb.append(", ");
+        sb.append("Java Notes");
+        sb.append("!");
+        System.out.println(sb);      // Hello, Java Notes!
+
+        sb.insert(7, "Beautiful "); // 在索引 7 处插入
+        System.out.println(sb);      // Hello, Beautiful Java Notes!
+
+        sb.delete(7, 17);           // 删除 [7, 17) 的内容
+        System.out.println(sb);      // Hello, Java Notes!
+
+        sb.replace(7, 11, "World"); // 替换 [7, 11) 的内容
+        System.out.println(sb);      // Hello, World Notes!
+
+        sb.reverse();               // 反转
+        System.out.println(sb);      // !setoN dlroW ,olleH
+
+        // 最终转为 String
+        String result = sb.toString();
+    }
+}
+```
+
+---
+
+## 性能对比：`+` vs `StringBuilder`
+
+在循环中使用 `+` 拼接字符串，每次都会创建新的 `String` 对象，造成大量内存分配和 GC 压力。
+
+```java
+public class StringPerformanceDemo {
+    public static void main(String[] args) {
+        int count = 100_000;
+
+        // ❌ 不推荐：循环中使用 + 拼接
+        long start1 = System.currentTimeMillis();
+        String result1 = "";
+        for (int i = 0; i < count; i++) {
+            result1 += i; // 每次创建新 String 对象！
+        }
+        System.out.println("+ 拼接耗时：" + (System.currentTimeMillis() - start1) + "ms");
+
+        // ✅ 推荐：使用 StringBuilder
+        long start2 = System.currentTimeMillis();
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < count; i++) {
+            sb.append(i); // 在原对象上追加，无需创建新对象
+        }
+        String result2 = sb.toString();
+        System.out.println("StringBuilder 耗时：" + (System.currentTimeMillis() - start2) + "ms");
+        // StringBuilder 通常比 + 快几十倍甚至更多
+    }
+}
+```
+
+---
+
+## StringBuilder vs StringBuffer
+
+| 特性 | `StringBuilder` | `StringBuffer` |
+|------|----------------|----------------|
+| **线程安全** | ❌ 非线程安全 | ✅ 线程安全（方法加 synchronized） |
+| **性能** | 更快 | 较慢（同步开销） |
+| **适用场景** | 单线程字符串操作（推荐） | 多线程共享的字符串操作 |
+| **引入版本** | JDK 1.5 | JDK 1.0 |
+
+<Tip>
+  绝大多数场景下，字符串操作发生在单个线程内，应优先使用 `StringBuilder`。只有在多个线程需要共享同一个可变字符串时，才使用 `StringBuffer`。
+</Tip>

@@ -1,0 +1,421 @@
+---
+title: "Java 并发集合：ConcurrentHashMap 与线程安全容器"
+sidebarTitle: "并发集合"
+description: "深入讲解 Java 并发集合框架，包括 ConcurrentHashMap、BlockingQueue、CountDownLatch、CyclicBarrier 与 Semaphore，附完整代码示例。"
+---
+
+Java 并发包（`java.util.concurrent`）提供了一套经过精心设计的线程安全集合与同步工具。与简单地用 `synchronized` 包装普通集合相比，这些专用容器在并发场景下性能更高、语义更清晰。本章带你全面了解这些工具的使用场景与实现原理。
+
+## CopyOnWriteArrayList
+
+`CopyOnWriteArrayList` 是线程安全的 `ArrayList` 替代品。它的核心思想是：**读操作不加锁，写操作复制整个底层数组**。
+
+```java
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.List;
+
+public class CopyOnWriteDemo {
+
+    public static void main(String[] args) throws InterruptedException {
+        CopyOnWriteArrayList<String> list = new CopyOnWriteArrayList<>();
+        list.add("初始元素");
+
+        // 多个线程安全地并发读
+        Runnable reader = () -> {
+            for (String s : list) { // 遍历快照，不会抛出 ConcurrentModificationException
+                System.out.println(Thread.currentThread().getName() + " 读取: " + s);
+            }
+        };
+
+        // 写操作：复制数组，修改副本，替换原引用
+        Runnable writer = () -> {
+            list.add("新元素-" + Thread.currentThread().getName());
+            System.out.println(Thread.currentThread().getName() + " 写入完成，大小: " + list.size());
+        };
+
+        Thread t1 = new Thread(reader, "reader-1");
+        Thread t2 = new Thread(reader, "reader-2");
+        Thread t3 = new Thread(writer, "writer-1");
+
+        t1.start(); t2.start(); t3.start();
+        t1.join(); t2.join(); t3.join();
+
+        System.out.println("最终列表: " + list);
+    }
+}
+```
+
+<Warning>
+  `CopyOnWriteArrayList` 适合**读多写极少**的场景（如事件监听器列表、配置列表）。每次写操作都会复制整个数组，如果写操作频繁或数据量很大，会产生大量 GC 压力，不适合使用。
+</Warning>
+
+## ConcurrentHashMap vs HashMap vs Hashtable
+
+三者的线程安全性和性能差异对比：
+
+| 特性 | `HashMap` | `Hashtable` | `ConcurrentHashMap` |
+|------|-----------|-------------|---------------------|
+| 线程安全 | ❌ 否 | ✅ 是（整表锁） | ✅ 是（分段/节点锁） |
+| `null` 键/值 | ✅ 允许 | ❌ 不允许 | ❌ 不允许 |
+| 并发性能 | 不适用 | 低（单锁） | 高（细粒度锁） |
+| 适用场景 | 单线程 | 遗留代码 | 多线程 |
+
+```java
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.Map;
+
+public class ConcurrentHashMapDemo {
+
+    public static void main(String[] args) throws InterruptedException {
+        ConcurrentHashMap<String, Integer> map = new ConcurrentHashMap<>();
+
+        // 10 个线程并发写入
+        Thread[] writers = new Thread[10];
+        for (int i = 0; i < 10; i++) {
+            final int id = i;
+            writers[i] = new Thread(() -> {
+                for (int j = 0; j < 100; j++) {
+                    String key = "key-" + (id * 100 + j);
+                    map.put(key, id * 100 + j);
+                }
+            });
+            writers[i].start();
+        }
+        for (Thread w : writers) w.join();
+        System.out.println("总条目数: " + map.size()); // 1000
+
+        // 原子复合操作
+        map.putIfAbsent("config", 0);              // 不存在时才放入
+        map.computeIfAbsent("stats", k -> 100);    // 不存在时计算并放入
+        map.merge("config", 1, Integer::sum);      // 存在则合并，不存在则放入
+
+        // 原子计数器模式
+        ConcurrentHashMap<String, Integer> wordCount = new ConcurrentHashMap<>();
+        String[] words = {"java", "python", "java", "go", "java", "python"};
+        for (String word : words) {
+            wordCount.merge(word, 1, Integer::sum);
+        }
+        System.out.println("词频统计: " + wordCount); // {java=3, python=2, go=1}
+    }
+}
+```
+
+<Note>
+  Java 8 之后，`ConcurrentHashMap` 不再使用分段锁（Segment），而是对每个桶的头节点使用 `synchronized` + CAS 实现细粒度锁，并发级别更高。
+</Note>
+
+## BlockingQueue — 阻塞队列
+
+`BlockingQueue` 是生产者-消费者模式的核心工具。当队列满时，生产者阻塞；当队列空时，消费者阻塞。
+
+### 操作方法对比
+
+| 方法 | 满/空时行为 | 返回值 |
+|------|------------|--------|
+| `add(e)` | 抛出异常 | `boolean` |
+| `offer(e)` | 返回 false | `boolean` |
+| `offer(e, time, unit)` | 超时等待 | `boolean` |
+| `put(e)` | **阻塞** | `void` |
+| `remove()` | 抛出异常 | `E` |
+| `poll()` | 返回 null | `E` |
+| `poll(time, unit)` | 超时等待 | `E` |
+| `take()` | **阻塞** | `E` |
+
+### 生产者-消费者示例
+
+```java
+import java.util.concurrent.*;
+
+public class ProducerConsumerDemo {
+
+    private static final int QUEUE_SIZE = 10;
+    // ArrayBlockingQueue：有界阻塞队列，基于数组
+    private static final BlockingQueue<String> queue =
+        new ArrayBlockingQueue<>(QUEUE_SIZE);
+
+    static class Producer implements Runnable {
+        @Override
+        public void run() {
+            for (int i = 1; i <= 20; i++) {
+                try {
+                    String task = "任务-" + i;
+                    queue.put(task); // 队列满时阻塞
+                    System.out.println("[生产者] 生产: " + task
+                        + "，队列大小: " + queue.size());
+                    Thread.sleep(50);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+    }
+
+    static class Consumer implements Runnable {
+        private final String name;
+        Consumer(String name) { this.name = name; }
+
+        @Override
+        public void run() {
+            while (true) {
+                try {
+                    String task = queue.poll(2, TimeUnit.SECONDS); // 超时等待
+                    if (task == null) {
+                        System.out.println("[" + name + "] 超时未获取任务，退出");
+                        break;
+                    }
+                    System.out.println("[" + name + "] 消费: " + task);
+                    Thread.sleep(150); // 消费比生产慢
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+    }
+
+    public static void main(String[] args) throws InterruptedException {
+        Thread producer = new Thread(new Producer(), "producer");
+        Thread consumer1 = new Thread(new Consumer("consumer-1"), "consumer-1");
+        Thread consumer2 = new Thread(new Consumer("consumer-2"), "consumer-2");
+
+        producer.start();
+        consumer1.start();
+        consumer2.start();
+
+        producer.join();
+        consumer1.join();
+        consumer2.join();
+    }
+}
+```
+
+### 三种常用 BlockingQueue
+
+<CodeGroup>
+```java ArrayBlockingQueue（有界）
+// 固定容量，基于数组，FIFO
+// 适合：限流、控制内存占用
+ArrayBlockingQueue<String> abq = new ArrayBlockingQueue<>(100);
+// 可选公平锁参数：true = 按等待顺序分配
+ArrayBlockingQueue<String> fairQueue = new ArrayBlockingQueue<>(100, true);
+```
+
+```java LinkedBlockingQueue（近似无界）
+// 基于链表，默认容量 Integer.MAX_VALUE（相当于无界）
+// 注意：Executors.newFixedThreadPool 使用此队列，可能导致 OOM
+LinkedBlockingQueue<String> lbq = new LinkedBlockingQueue<>(1000); // 指定容量更安全
+```
+
+```java PriorityBlockingQueue（优先级）
+// 按优先级出队，无界
+// 元素需实现 Comparable 或提供 Comparator
+PriorityBlockingQueue<Integer> pbq = new PriorityBlockingQueue<>();
+pbq.put(5); pbq.put(1); pbq.put(3);
+System.out.println(pbq.take()); // 1（最小值先出）
+```
+</CodeGroup>
+
+## ConcurrentLinkedQueue — 非阻塞队列
+
+基于 CAS 的无锁线程安全队列，不会阻塞线程，适合高吞吐场景：
+
+```java
+import java.util.concurrent.ConcurrentLinkedQueue;
+
+ConcurrentLinkedQueue<String> queue = new ConcurrentLinkedQueue<>();
+queue.offer("任务A");     // 入队，永不阻塞
+queue.offer("任务B");
+String head = queue.poll(); // 出队，队列为空返回 null
+System.out.println("出队: " + head);
+System.out.println("查看队头（不出队）: " + queue.peek());
+```
+
+## CountDownLatch — 倒计时门闩
+
+`CountDownLatch` 允许一个或多个线程等待，直到其他线程完成一组操作。计数器**不可重置**。
+
+```java
+import java.util.concurrent.CountDownLatch;
+
+public class CountDownLatchDemo {
+
+    public static void main(String[] args) throws InterruptedException {
+        int taskCount = 5;
+        CountDownLatch latch = new CountDownLatch(taskCount);
+
+        System.out.println("主线程等待 " + taskCount + " 个子任务完成...");
+
+        for (int i = 1; i <= taskCount; i++) {
+            final int taskId = i;
+            new Thread(() -> {
+                try {
+                    System.out.println("任务 " + taskId + " 开始执行");
+                    Thread.sleep((long)(Math.random() * 1000 + 500));
+                    System.out.println("任务 " + taskId + " 执行完毕");
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    latch.countDown(); // 计数器减 1
+                }
+            }, "task-" + taskId).start();
+        }
+
+        latch.await(); // 阻塞，直到计数器归零
+        // latch.await(10, TimeUnit.SECONDS); // 带超时版本
+        System.out.println("所有任务完成，主线程继续执行");
+
+        // 典型应用：并行初始化，等所有服务就绪后再启动主服务
+        CountDownLatch startSignal = new CountDownLatch(1);
+        CountDownLatch doneSignal = new CountDownLatch(3);
+
+        for (int i = 0; i < 3; i++) {
+            final int workerId = i;
+            new Thread(() -> {
+                try {
+                    startSignal.await(); // 等待统一的开始信号
+                    System.out.println("worker-" + workerId + " 开始工作");
+                    Thread.sleep(200);
+                    doneSignal.countDown();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }).start();
+        }
+
+        startSignal.countDown(); // 发出开始信号，所有 worker 同时启动
+        doneSignal.await();
+        System.out.println("所有 worker 完成");
+    }
+}
+```
+
+## CyclicBarrier — 循环屏障
+
+`CyclicBarrier` 让一组线程互相等待，直到所有线程都到达屏障点后再一起继续。与 `CountDownLatch` 的区别在于它**可以重置重用**。
+
+```java
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.BrokenBarrierException;
+
+public class CyclicBarrierDemo {
+
+    public static void main(String[] args) {
+        int playerCount = 4;
+
+        // 到齐后执行的回调（在最后一个到达的线程中执行）
+        Runnable barrierAction = () ->
+            System.out.println("=== 所有玩家就绪，游戏开始！===");
+
+        CyclicBarrier barrier = new CyclicBarrier(playerCount, barrierAction);
+
+        // 模拟多轮游戏（CyclicBarrier 可重用）
+        for (int round = 1; round <= 2; round++) {
+            System.out.println("\n--- 第 " + round + " 轮 ---");
+            for (int i = 1; i <= playerCount; i++) {
+                final int playerId = i;
+                new Thread(() -> {
+                    try {
+                        long loadTime = (long)(Math.random() * 1000 + 200);
+                        System.out.println("玩家 " + playerId + " 正在加载（" + loadTime + "ms）");
+                        Thread.sleep(loadTime);
+                        System.out.println("玩家 " + playerId + " 加载完成，等待其他玩家...");
+                        barrier.await(); // 到达屏障，等待其他玩家
+                        System.out.println("玩家 " + playerId + " 开始游戏");
+                    } catch (InterruptedException | BrokenBarrierException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }, "player-" + playerId).start();
+            }
+
+            try { Thread.sleep(3000); } catch (InterruptedException e) {}
+        }
+    }
+}
+```
+
+## Semaphore — 信号量
+
+`Semaphore` 控制同时访问某个资源的线程数量，常用于限流和资源池。
+
+```java
+import java.util.concurrent.Semaphore;
+
+public class SemaphoreDemo {
+
+    // 模拟数据库连接池：最多 3 个并发连接
+    private static final Semaphore connectionPool = new Semaphore(3);
+
+    static void executeQuery(int threadId) throws InterruptedException {
+        System.out.println("线程 " + threadId + " 请求数据库连接...");
+        connectionPool.acquire(); // 获取许可，若无可用许可则阻塞
+        // connectionPool.acquire(2); // 一次获取 2 个许可
+        try {
+            System.out.println("线程 " + threadId + " 获得连接，执行查询"
+                + "（剩余许可: " + connectionPool.availablePermits() + "）");
+            Thread.sleep((long)(Math.random() * 1000 + 500)); // 模拟查询
+            System.out.println("线程 " + threadId + " 查询完成，释放连接");
+        } finally {
+            connectionPool.release(); // 释放许可
+        }
+    }
+
+    public static void main(String[] args) throws InterruptedException {
+        // 8 个线程同时请求，但最多 3 个并发
+        Thread[] threads = new Thread[8];
+        for (int i = 1; i <= 8; i++) {
+            final int id = i;
+            threads[i - 1] = new Thread(() -> {
+                try {
+                    executeQuery(id);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            threads[i - 1].start();
+        }
+
+        for (Thread t : threads) t.join();
+        System.out.println("所有查询完成");
+
+        // tryAcquire：非阻塞尝试
+        Semaphore sem = new Semaphore(1);
+        if (sem.tryAcquire()) {
+            try {
+                System.out.println("非阻塞获取成功");
+            } finally {
+                sem.release();
+            }
+        } else {
+            System.out.println("资源忙，放弃操作");
+        }
+    }
+}
+```
+
+<Tip>
+  `Semaphore(1)` 可以作为互斥锁使用，但与 `ReentrantLock` 不同，它**不可重入**，也可以由不同线程 `acquire` 和 `release`（非所有者可释放），这使它也适合用于跨线程的信号传递。
+</Tip>
+
+## 工具类对比速查
+
+| 工具 | 计数方向 | 可重置 | 典型场景 |
+|------|----------|--------|----------|
+| `CountDownLatch` | 倒计时到 0 | ❌ 否 | 等待多个任务完成后继续 |
+| `CyclicBarrier` | 累计到 N | ✅ 是 | N 个线程互相等待后同时继续 |
+| `Semaphore` | 许可数量控制 | ✅ 动态 | 限制并发访问数量、资源池 |
+| `CountDownLatch(1)` | 单次信号 | ❌ 否 | 同时启动多个线程 |
+
+## 小结
+
+<Steps>
+  <Step title="选择集合">
+    线程安全的 Map 用 `ConcurrentHashMap`，读多写少的 List 用 `CopyOnWriteArrayList`，需要阻塞语义的队列用 `BlockingQueue`。
+  </Step>
+  <Step title="合理设置队列容量">
+    始终为 `LinkedBlockingQueue` 和 `ArrayBlockingQueue` 指定容量上限，避免无界队列在高负载下耗尽内存。
+  </Step>
+  <Step title="使用高级同步工具">
+    优先使用 `CountDownLatch`、`CyclicBarrier`、`Semaphore` 等工具代替手写 `wait/notify` 逻辑，代码更清晰且不易出错。
+  </Step>
+</Steps>

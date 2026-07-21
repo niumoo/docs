@@ -1,0 +1,440 @@
+---
+title: "JVM 性能调优：参数配置、GC 优化与故障排查"
+sidebarTitle: "性能调优"
+description: "系统讲解 JVM 性能调优方法论、常用监控工具命令、堆转储与线程转储分析、内存泄漏排查及 OutOfMemoryError 诊断处理。"
+---
+
+JVM 性能调优不是靠猜测，而是一个严谨的**数据驱动**过程。在修改任何参数之前，你需要先通过监控工具收集数据，确认瓶颈所在，调整后再次验证效果。本章提供一套完整的 JVM 性能调优方法论和实战工具使用指南。
+
+## 调优方法论
+
+性能调优遵循"监控→分析→调优→验证"的闭环：
+
+<Steps>
+  <Step title="监控（Monitor）">
+    使用 `jstat`、`jmap`、`jstack`、`jcmd` 等工具或 APM 系统（如 Prometheus + Grafana）持续收集 JVM 指标：GC 频率/停顿时间、内存使用率、线程状态、CPU 使用率。
+  </Step>
+  <Step title="分析（Analyze）">
+    定位瓶颈：是 GC 问题？内存泄漏？线程死锁？CPU 热点代码？不同症状对应不同分析路径。
+  </Step>
+  <Step title="调优（Tune）">
+    每次只修改**一个**参数，避免多个变量互相干扰。记录每次修改的原因和预期效果。
+  </Step>
+  <Step title="验证（Verify）">
+    在相同负载下对比调优前后的指标，确认改善效果。将有效的调优参数文档化。
+  </Step>
+</Steps>
+
+## 关键 JVM 参数速查表
+
+| 类别 | 参数 | 说明 | 推荐值/示例 |
+|------|------|------|------------|
+| **堆内存** | `-Xms` | 初始堆大小 | 与 `-Xmx` 相同，避免动态扩容 |
+| **堆内存** | `-Xmx` | 最大堆大小 | 物理内存的 50~75% |
+| **新生代** | `-Xmn` | 新生代大小 | 堆的 1/4~1/3 |
+| **栈** | `-Xss` | 每个线程栈大小 | `512k`（递归深的程序可调大） |
+| **元空间** | `-XX:MetaspaceSize` | 元空间初始阈值 | `256m` |
+| **元空间** | `-XX:MaxMetaspaceSize` | 元空间上限 | `512m`（建议明确设置） |
+| **GC 选择** | `-XX:+UseG1GC` | 使用 G1 收集器 | JDK9+ 默认，通用推荐 |
+| **GC 选择** | `-XX:+UseZGC` | 使用 ZGC 收集器 | 极低延迟场景，JDK15+ |
+| **GC 停顿** | `-XX:MaxGCPauseMillis` | G1 期望最大停顿 | `200`（毫秒） |
+| **GC 日志** | `-Xlog:gc*:file=gc.log` | 输出 GC 日志到文件 | JDK9+ 语法 |
+| **OOM 转储** | `-XX:+HeapDumpOnOutOfMemoryError` | OOM 时自动 Heap Dump | **生产环境必备** |
+| **OOM 转储路径** | `-XX:HeapDumpPath` | Heap Dump 文件路径 | `/data/logs/heap.hprof` |
+| **直接内存** | `-XX:MaxDirectMemorySize` | NIO 直接内存上限 | `1g` |
+
+```bash
+# 生产环境推荐启动参数示例（Java 11，8 核 16GB 服务器）
+java \
+  -Xms4g -Xmx4g \
+  -Xss512k \
+  -XX:MetaspaceSize=256m -XX:MaxMetaspaceSize=512m \
+  -XX:+UseG1GC \
+  -XX:MaxGCPauseMillis=200 \
+  -XX:G1HeapRegionSize=16m \
+  -Xlog:gc*:file=/data/logs/gc.log:time,uptime,level,tags:filecount=10,filesize=20m \
+  -XX:+HeapDumpOnOutOfMemoryError \
+  -XX:HeapDumpPath=/data/logs/heap.hprof \
+  -XX:+PrintFlagsFinal \
+  -jar app.jar
+```
+
+## 常用 JVM 监控工具
+
+### jps — 列出 JVM 进程
+
+```bash
+# 列出所有 JVM 进程及主类名
+jps -l
+
+# 输出示例：
+# 12345 com.example.Application
+# 23456 org.apache.catalina.startup.Bootstrap
+# 34567 sun.tools.jps.Jps
+```
+
+### jstat — GC 与内存统计
+
+`jstat` 是最常用的实时 JVM 监控工具，无需重启应用：
+
+```bash
+# 每 1000ms 打印一次 GC 统计，共 10 次
+jstat -gcutil <pid> 1000 10
+
+# 输出示例：
+#  S0     S1     E      O      M     CCS    YGC     YGCT    FGC    FGCT     GCT
+#  0.00  43.75  56.23  32.18  94.35  91.22    157    2.312     2    0.489    2.801
+#  0.00  43.75  72.51  32.18  94.35  91.22    157    2.312     2    0.489    2.801
+#  0.00   0.00   5.12  34.20  94.35  91.22    158    2.358     2    0.489    2.847
+
+# 字段含义：
+# S0/S1: Survivor 区使用率（%）
+# E: Eden 区使用率（%）
+# O: 老年代使用率（%）
+# M: Metaspace 使用率（%）
+# YGC: Young GC 次数    YGCT: Young GC 总耗时（秒）
+# FGC: Full GC 次数     FGCT: Full GC 总耗时（秒）
+# GCT: GC 总耗时（秒）
+
+# 查看堆容量详情
+jstat -gccapacity <pid>
+
+# 查看类加载统计
+jstat -class <pid> 1000
+```
+
+### jmap — 堆内存分析
+
+```bash
+# 查看堆内存使用概况（快速，适合日常检查）
+jmap -heap <pid>
+
+# 生成堆转储文件（会导致短暂 STW，生产环境请在低峰期执行）
+jmap -dump:format=b,file=/tmp/heap-$(date +%Y%m%d%H%M%S).hprof <pid>
+
+# 查看堆中对象统计（按实例数和内存占用排序）
+jmap -histo <pid> | head -30
+# 输出示例：
+# num     #instances         #bytes  class name
+# -------------------------------------------
+#   1:        123456       12345678  [B（byte 数组）
+#   2:         56789        9876543  java.lang.String
+#   3:         34567        5678901  [Ljava.lang.Object;
+```
+
+### jstack — 线程转储
+
+```bash
+# 生成线程转储（不停止应用）
+jstack <pid> > /tmp/thread-dump-$(date +%Y%m%d%H%M%S).txt
+
+# 连续生成多份，间隔 5 秒（用于分析趋势）
+for i in {1..3}; do
+    jstack <pid> > /tmp/thread-dump-$i.txt
+    sleep 5
+done
+
+# 统计各状态的线程数
+jstack <pid> | grep "java.lang.Thread.State" | sort | uniq -c | sort -rn
+# 输出示例：
+# 45 java.lang.Thread.State: WAITING (parking)
+# 12 java.lang.Thread.State: RUNNABLE
+#  3 java.lang.Thread.State: TIMED_WAITING (sleeping)
+#  2 java.lang.Thread.State: BLOCKED (on object monitor)
+```
+
+### jcmd — 多功能诊断工具
+
+`jcmd` 是 JDK 7+ 提供的综合诊断命令，可以替代大多数其他工具：
+
+```bash
+# 列出所有 JVM 进程
+jcmd
+
+# 查看可用的诊断命令
+jcmd <pid> help
+
+# 查看 JVM 运行参数
+jcmd <pid> VM.flags
+
+# 查看系统属性
+jcmd <pid> VM.system_properties
+
+# 生成堆转储
+jcmd <pid> GC.heap_dump /tmp/heap.hprof
+
+# 查看类加载器统计
+jcmd <pid> VM.class_loader_stats
+
+# 查看本地内存使用（需要 -XX:NativeMemoryTracking=detail 启动参数）
+jcmd <pid> VM.native_memory summary
+
+# 强制执行 GC（慎用）
+jcmd <pid> GC.run
+```
+
+## 分析堆转储（MAT）
+
+使用 **Eclipse Memory Analyzer Tool（MAT）** 分析 `.hprof` 堆转储文件：
+
+<Steps>
+  <Step title="生成堆转储">
+    ```bash
+    # 方式一：OOM 时自动生成（推荐配置在启动参数中）
+    -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/data/logs/heap.hprof
+
+    # 方式二：手动生成（应用运行时）
+    jmap -dump:live,format=b,file=/tmp/heap.hprof <pid>
+    # live 选项：只 dump 存活对象，文件更小，但会触发 Full GC
+    ```
+  </Step>
+  <Step title="打开 MAT">
+    下载 MAT（https://www.eclipse.org/mat/），打开 `.hprof` 文件，等待解析完成。
+  </Step>
+  <Step title="查看 Leak Suspects 报告">
+    MAT 的 "Leak Suspects" 功能会自动分析并高亮可疑的内存泄漏点，指出哪些对象占用了大量内存。
+  </Step>
+  <Step title="分析 Dominator Tree">
+    Dominator Tree 显示"主导"最多内存的对象树，帮助你找到内存消耗的根本来源。
+  </Step>
+  <Step title="使用 OQL 查询">
+    ```sql
+    -- 查找所有 byte[] 大于 1MB 的对象
+    SELECT * FROM byte[] b WHERE b.@length > 1048576
+
+    -- 查找所有 String 对象中包含特定内容的
+    SELECT s FROM java.lang.String s WHERE s.toString().contains("password")
+    ```
+  </Step>
+</Steps>
+
+## 分析线程转储
+
+线程转储是 JVM 所有线程的快照，用于诊断死锁、线程阻塞、CPU 100% 等问题：
+
+### 识别线程状态
+
+```
+# RUNNABLE（运行中或等待系统资源）
+"worker-1" #23 prio=5 os_prio=0 tid=0x00007f82a8004000 nid=0x3e19 runnable [0x00007f82...]
+   java.lang.Thread.State: RUNNABLE
+    at java.io.FileInputStream.readBytes(Native Method)    ← IO 等待
+
+# WAITING（等待通知）
+"pool-1-thread-2" #25 prio=5 os_prio=0 tid=0x00007f82a8010000 nid=0x3e1b waiting on condition
+   java.lang.Thread.State: WAITING (parking)
+    at sun.misc.Unsafe.park(Native Method)
+    - parking to wait for <0x000000076b3e2c00> (a java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject)
+
+# BLOCKED（等待获取锁）
+"http-worker-3" #27 prio=5 os_prio=0 tid=0x00007f82a8020000 nid=0x3e1d waiting for monitor entry
+   java.lang.Thread.State: BLOCKED (on object monitor)
+    at com.example.Service.process(Service.java:42)
+    - waiting to lock <0x000000076b3e3000> (a com.example.Service)  ← 等待的锁
+    - locked by "http-worker-1" (...)                                 ← 持锁的线程
+```
+
+### 死锁检测
+
+JVM 会在线程转储末尾自动报告死锁：
+
+```
+Found one Java-level deadlock:
+=============================
+
+"thread-B":
+  waiting to lock monitor 0x00007f82a8030000 (object 0x000000076b3e4000, a java.lang.Object),
+  which is held by "thread-A"
+
+"thread-A":
+  waiting to lock monitor 0x00007f82a8040000 (object 0x000000076b3e5000, a java.lang.Object),
+  which is held by "thread-B"
+```
+
+### CPU 100% 排查
+
+```bash
+# 1. 找到 CPU 占用最高的 Java 进程
+top -p <pid>
+
+# 2. 找到该进程中 CPU 最高的线程（Linux）
+top -H -p <pid>
+# 记录 CPU 最高的线程 ID（十进制），如 12345
+
+# 3. 转换为十六进制
+printf "%x\n" 12345
+# 输出：3039
+
+# 4. 在线程转储中搜索 nid=0x3039
+jstack <pid> | grep "nid=0x3039" -A 30
+# 找到对应线程的调用栈，定位热点代码
+```
+
+## 常见 OOM 类型与处理
+
+### OutOfMemoryError: Java heap space
+
+```java
+// 常见原因：内存泄漏 —— 对象被无意地持续引用
+public class MemoryLeakExample {
+    // 反例：静态集合不断增长，持有大量对象引用
+    private static final List<byte[]> leakList = new ArrayList<>();
+
+    public void handleRequest() {
+        leakList.add(new byte[1024 * 1024]); // 每次请求添加 1MB，从不清理
+    }
+}
+```
+
+**排查步骤：**
+1. 开启 `-XX:+HeapDumpOnOutOfMemoryError` 自动捕获堆转储
+2. 用 MAT 分析 Dominator Tree，找到占用内存最大的对象
+3. 追踪其 GC Root 引用链，找到为什么它没有被回收
+
+### StackOverflowError
+
+```java
+// 原因：无限递归或递归太深，耗尽线程栈空间
+public class StackOverflowDemo {
+    // 反例：没有终止条件的递归
+    public static void recurse() {
+        recurse(); // java.lang.StackOverflowError
+    }
+
+    // 正确：确保递归有终止条件
+    public static long safeFactorial(int n) {
+        if (n <= 1) return 1;   // 终止条件
+        return n * safeFactorial(n - 1);
+    }
+}
+```
+
+**解决方法：**
+- 检查递归是否有正确的终止条件
+- 将递归改为迭代
+- 适当增大 `-Xss` 参数（治标不治本）
+
+### 内存泄漏模式
+
+```java
+// 模式一：静态集合缓存无限增长
+private static final Map<String, Object> CACHE = new HashMap<>();
+// 解决：使用有容量限制的缓存，如 Guava Cache 或 Caffeine
+
+// 模式二：未关闭的资源（反例）
+public void processFile(String path) throws IOException {
+    FileInputStream fis = new FileInputStream(path);
+    // 如果此处抛异常，fis 不会被关闭，文件句柄泄漏
+    fis.read();
+}
+// 正确：使用 try-with-resources
+public void processFileSafe(String path) throws IOException {
+    try (FileInputStream fis = new FileInputStream(path)) {
+        fis.read();
+    } // 自动关闭
+}
+
+// 模式三：内部类持有外部类引用
+public class Outer {
+    private byte[] largeData = new byte[10 * 1024 * 1024]; // 10MB
+
+    // 非静态内部类持有外部类 this 引用
+    // 如果 Inner 对象的生命周期比 Outer 长，largeData 无法被 GC
+    class Inner {
+        void doSomething() {
+            // 隐式持有 Outer.this
+        }
+    }
+    // 解决：改为静态内部类，或通过 WeakReference 持有外部引用
+}
+
+// 模式四：ThreadLocal 不清理（线程池场景）
+private static final ThreadLocal<byte[]> THREAD_LOCAL = new ThreadLocal<>();
+void handleRequest() {
+    THREAD_LOCAL.set(new byte[1024 * 1024]);
+    // 处理请求...
+    // ❌ 忘记 remove()，线程池中线程复用，内存泄漏
+    THREAD_LOCAL.remove(); // ✅ 务必在 finally 中调用
+}
+```
+
+<Warning>
+  `WeakHashMap` 并不能解决所有内存泄漏问题。`WeakHashMap` 的 Key 是弱引用，但 Value 是强引用。如果 Value 中持有 Key 的强引用（循环引用），则 Key 不会被 GC，Entry 也不会被清理。
+</Warning>
+
+## Arthas — 线上诊断利器
+
+除了 JDK 自带工具，阿里开源的 **Arthas** 是线上 JVM 诊断的强大工具，无需重启应用：
+
+```bash
+# 下载并启动 Arthas
+java -jar arthas-boot.jar
+# 选择目标 JVM 进程
+
+# 查看 JVM 整体状态
+dashboard
+
+# 查看方法调用情况（方法调用次数、耗时、失败率）
+monitor com.example.Service processOrder -c 5
+
+# 追踪方法调用链耗时（找慢方法）
+trace com.example.Service processOrder
+
+# 实时查看方法参数和返回值（不修改代码！）
+watch com.example.Service processOrder '{params, returnObj, throwExp}' -x 3
+
+# 热更新 class（临时修复 Bug）
+redefine /tmp/FixedService.class
+
+# 查看 GC 统计
+ognl '@com.example.ServiceStats@gcCount'
+
+# 搜索已加载的类
+sc com.example.*Service
+```
+
+## 调优案例：Full GC 频繁
+
+```bash
+# 现象：每 5 分钟出现一次 Full GC，每次停顿 3~5 秒
+
+# Step 1：确认 Full GC 情况
+jstat -gcutil <pid> 5000 20
+# 观察到 FGC 计数不断增加，FGC 后 O（老年代）使用率下降不多
+
+# Step 2：查看堆使用情况
+jmap -heap <pid>
+# 发现老年代使用率 >90%，说明老年代空间不足或存在内存泄漏
+
+# Step 3：分析对象分布
+jmap -histo:live <pid> | head -20
+# 发现某类对象实例数异常多（如 10万个 Session 对象）
+
+# Step 4：生成堆转储，用 MAT 分析
+jmap -dump:live,format=b,file=/tmp/heap.hprof <pid>
+# MAT Dominator Tree：SessionManager 持有大量 HttpSession 对象
+# 引用链：SessionManager.sessionMap -> HashMap -> HttpSession[]
+
+# Step 5：修复（Session 过期策略有 Bug，未清理过期 Session）
+# 同时调优 JVM 参数：
+-Xmx8g               # 增大堆
+-XX:+UseG1GC
+-XX:MaxGCPauseMillis=100
+```
+
+## 小结
+
+<Steps>
+  <Step title="配置基本调优参数">
+    设置合理的堆大小（`-Xms = -Xmx`），使用 G1 GC，开启 GC 日志，配置 OOM 自动 Heap Dump。
+  </Step>
+  <Step title="建立监控基线">
+    在正常运行时记录 GC 频率、停顿时间、内存使用率，作为后续分析的参照。
+  </Step>
+  <Step title="用正确的工具解决正确的问题">
+    GC 问题用 `jstat` + GC 日志，内存泄漏用 `jmap` + MAT，线程问题用 `jstack`，线上快速诊断用 Arthas。
+  </Step>
+  <Step title="修复代码而非一味调参">
+    调整 JVM 参数只能缓解症状，真正的内存泄漏和性能问题需要从代码层面解决。
+  </Step>
+</Steps>

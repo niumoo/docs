@@ -1,0 +1,401 @@
+---
+title: "HashMap 源码深度解析：哈希、扩容与树化"
+sidebarTitle: "HashMap"
+description: "深入剖析 JDK 8 HashMap 的底层数组+链表+红黑树结构、哈希算法、put/get 流程、扩容机制与树化原理，掌握其性能特征。"
+---
+
+`HashMap` 是 Java 中使用最频繁的数据结构之一，也是面试中的高频考题。很多人知道它"基于哈希表"，但未必清楚它的哈希函数为什么这样设计、为什么负载因子是 0.75、什么情况下链表会变成红黑树。本文带你完整阅读 JDK 8 `HashMap` 的核心源码，彻底理解其设计思想。
+
+## 整体数据结构
+
+JDK 8 的 `HashMap` 采用 **数组 + 链表 + 红黑树** 的复合结构：
+
+```
+table[] 数组（桶数组）
+┌─────┐
+│  0  │ → null
+├─────┤
+│  1  │ → Node(key=A, val=1) → Node(key=B, val=2) → null   ← 链表（hash 冲突）
+├─────┤
+│  2  │ → TreeNode(red-black tree root)                      ← 红黑树（链表过长时转化）
+├─────┤
+│ ... │
+├─────┤
+│ 15  │ → Node(key=C, val=3) → null
+└─────┘
+```
+
+核心字段：
+
+```java
+public class HashMap<K,V> extends AbstractMap<K,V> {
+
+    // 默认初始容量：16（必须是 2 的幂次方）
+    static final int DEFAULT_INITIAL_CAPACITY = 1 << 4; // 16
+
+    // 最大容量
+    static final int MAXIMUM_CAPACITY = 1 << 30;
+
+    // 默认负载因子：0.75
+    static final float DEFAULT_LOAD_FACTOR = 0.75f;
+
+    // 链表转红黑树的阈值：桶内链表长度 >= 8 且 table.length >= 64 时树化
+    static final int TREEIFY_THRESHOLD = 8;
+
+    // 红黑树退化为链表的阈值：桶内节点数 <= 6 时反树化
+    static final int UNTREEIFY_THRESHOLD = 6;
+
+    // 树化要求的最小 table 容量：避免在小容量时频繁树化
+    static final int MIN_TREEIFY_CAPACITY = 64;
+
+    // 桶数组（核心存储）
+    transient Node<K,V>[] table;
+
+    // 元素总数
+    transient int size;
+
+    // 扩容阈值：capacity * loadFactor
+    int threshold;
+
+    // 负载因子
+    final float loadFactor;
+
+    // 修改次数（用于 fail-fast 迭代器）
+    transient int modCount;
+}
+```
+
+### Node 结构
+
+```java
+// 链表节点
+static class Node<K,V> implements Map.Entry<K,V> {
+    final int hash;    // key 的哈希值（缓存，避免重复计算）
+    final K key;
+    V value;
+    Node<K,V> next;   // 指向下一个链表节点
+
+    Node(int hash, K key, V value, Node<K,V> next) {
+        this.hash = hash;
+        this.key = key;
+        this.value = value;
+        this.next = next;
+    }
+}
+
+// 红黑树节点（继承自 Node，拥有树结构指针）
+static final class TreeNode<K,V> extends LinkedHashMap.Entry<K,V> {
+    TreeNode<K,V> parent;
+    TreeNode<K,V> left;
+    TreeNode<K,V> right;
+    TreeNode<K,V> prev;
+    boolean red;       // 红/黑标识
+}
+```
+
+## 哈希函数设计
+
+HashMap 的哈希函数是精心设计的，目的是让 key 的哈希值尽可能均匀分布在 table 数组中：
+
+```java
+// 扰动函数：将高 16 位异或到低 16 位
+static final int hash(Object key) {
+    int h;
+    return (key == null) ? 0 : (h = key.hashCode()) ^ (h >>> 16);
+}
+```
+
+为什么要做 `^ (h >>> 16)` 这一步？
+
+```
+假设 key.hashCode() = 0xABCD_1234
+原始：  1010 1011 1100 1101 | 0001 0010 0011 0100
+右移16: 0000 0000 0000 0000 | 1010 1011 1100 1101
+异或：  1010 1011 1100 1101 | 1011 1001 1111 1001  ← 高位信息混入低位
+```
+
+这是因为在计算桶下标时，只使用了 hash 值的**低位**（`hash & (capacity - 1)`）。如果不做扰动，高位的差异信息完全被丢弃，不同 key 更容易落到同一个桶，增加冲突。扰动函数将高 16 位的信息混入低 16 位，降低碰撞概率。
+
+**null key 特殊处理**：`hash(null) = 0`，因此 null key 始终存储在 `table[0]` 中。
+
+## put() 核心流程
+
+```java
+public V put(K key, V value) {
+    return putVal(hash(key), key, value, false, true);
+}
+
+final V putVal(int hash, K key, V value, boolean onlyIfAbsent, boolean evict) {
+    Node<K,V>[] tab;
+    Node<K,V> p;
+    int n, i;
+
+    // 1. table 为空时，执行首次初始化（懒加载）
+    if ((tab = table) == null || (n = tab.length) == 0)
+        n = (tab = resize()).length;
+
+    // 2. 计算桶下标：(n-1) & hash（n 是 2 的幂，等价于 hash % n）
+    if ((p = tab[i = (n - 1) & hash]) == null)
+        // 3a. 桶为空，直接创建新节点
+        tab[i] = newNode(hash, key, value, null);
+    else {
+        Node<K,V> e;
+        K k;
+
+        // 3b. 桶不为空，检查头节点是否就是目标 key
+        if (p.hash == hash &&
+            ((k = p.key) == key || (key != null && key.equals(k))))
+            e = p;
+
+        // 3c. 头节点是树节点（该桶已树化），走红黑树插入路径
+        else if (p instanceof TreeNode)
+            e = ((TreeNode<K,V>)p).putTreeVal(this, tab, hash, key, value);
+
+        // 3d. 头节点是链表节点，遍历链表
+        else {
+            for (int binCount = 0; ; ++binCount) {
+                if ((e = p.next) == null) {
+                    // 链表末尾，插入新节点（尾插法，JDK8 改为尾插避免环形链表）
+                    p.next = newNode(hash, key, value, null);
+                    // 链表长度达到 8，尝试树化
+                    if (binCount >= TREEIFY_THRESHOLD - 1)
+                        treeifyBin(tab, hash);
+                    break;
+                }
+                // 找到相同 key，退出循环（e 指向该节点）
+                if (e.hash == hash &&
+                    ((k = e.key) == key || (key != null && key.equals(k))))
+                    break;
+                p = e;
+            }
+        }
+
+        // 4. 找到已有的相同 key，更新 value 并返回旧值
+        if (e != null) {
+            V oldValue = e.value;
+            if (!onlyIfAbsent || oldValue == null)
+                e.value = value;
+            afterNodeAccess(e);
+            return oldValue;
+        }
+    }
+
+    // 5. 新增元素成功，检查是否需要扩容
+    ++modCount;
+    if (++size > threshold)
+        resize();
+    afterNodeInsertion(evict);
+    return null;
+}
+```
+
+## get() 核心流程
+
+```java
+public V get(Object key) {
+    Node<K,V> e;
+    return (e = getNode(hash(key), key)) == null ? null : e.value;
+}
+
+final Node<K,V> getNode(int hash, Object key) {
+    Node<K,V>[] tab;
+    Node<K,V> first, e;
+    int n;
+    K k;
+
+    if ((tab = table) != null && (n = tab.length) > 0 &&
+        (first = tab[(n - 1) & hash]) != null) {
+
+        // 检查头节点（最常见情况）
+        if (first.hash == hash &&
+            ((k = first.key) == key || (key != null && key.equals(k))))
+            return first;
+
+        if ((e = first.next) != null) {
+            // 树节点：走红黑树查找，O(log n)
+            if (first instanceof TreeNode)
+                return ((TreeNode<K,V>)first).getTreeNode(hash, key);
+
+            // 链表：线性遍历，O(n)
+            do {
+                if (e.hash == hash &&
+                    ((k = e.key) == key || (key != null && key.equals(k))))
+                    return e;
+            } while ((e = e.next) != null);
+        }
+    }
+    return null;
+}
+```
+
+## 扩容机制（resize）
+
+当 `size > threshold`（即 `size > capacity * 0.75`）时，HashMap 触发扩容，新容量为旧容量的 **2 倍**：
+
+```java
+final Node<K,V>[] resize() {
+    Node<K,V>[] oldTab = table;
+    int oldCap = (oldTab == null) ? 0 : oldTab.length;
+    int oldThr = threshold;
+    int newCap, newThr = 0;
+
+    if (oldCap > 0) {
+        // 容量翻倍，阈值翻倍
+        newCap = oldCap << 1;
+        newThr = oldThr << 1;
+    }
+    // ... 省略边界处理
+
+    threshold = newThr;
+    Node<K,V>[] newTab = (Node<K,V>[]) new Node[newCap];
+    table = newTab;
+
+    // 重新分布所有节点
+    for (int j = 0; j < oldCap; ++j) {
+        Node<K,V> e;
+        if ((e = oldTab[j]) != null) {
+            oldTab[j] = null;
+            if (e.next == null)
+                // 只有一个节点，直接放到新桶
+                newTab[e.hash & (newCap - 1)] = e;
+            else if (e instanceof TreeNode)
+                ((TreeNode<K,V>)e).split(this, newTab, j, oldCap);
+            else {
+                // 链表节点分裂：利用高位 bit 判断新位置
+                // 若 (e.hash & oldCap) == 0，留在原位置 j
+                // 若 (e.hash & oldCap) != 0，移到 j + oldCap
+                Node<K,V> loHead = null, loTail = null; // 低位链表
+                Node<K,V> hiHead = null, hiTail = null; // 高位链表
+                Node<K,V> next;
+                do {
+                    next = e.next;
+                    if ((e.hash & oldCap) == 0) {
+                        if (loTail == null) loHead = e;
+                        else loTail.next = e;
+                        loTail = e;
+                    } else {
+                        if (hiTail == null) hiHead = e;
+                        else hiTail.next = e;
+                        hiTail = e;
+                    }
+                } while ((e = next) != null);
+                if (loTail != null) { loTail.next = null; newTab[j] = loHead; }
+                if (hiTail != null) { hiTail.next = null; newTab[j + oldCap] = hiHead; }
+            }
+        }
+    }
+    return newTab;
+}
+```
+
+扩容时节点迁移示意（容量 16 → 32）：
+
+```
+旧桶 [5]: hash_A=0b...0_0101, hash_B=0b...1_0101
+            (hash & 16)==0        (hash & 16)==16
+             ↓                         ↓
+新桶 [5]  ← hash_A              新桶 [21] ← hash_B
+```
+
+<Warning>
+每次 resize 需要遍历所有元素，时间复杂度 O(n)。因此，**如果预先知道数据量，务必使用 `new HashMap<>(initialCapacity)` 减少扩容次数**。推荐的初始容量公式：`(int)(expectedSize / 0.75) + 1`，或直接使用 Guava 的 `Maps.newHashMapWithExpectedSize(n)`。
+</Warning>
+
+## 树化与反树化
+
+### 树化条件
+
+```java
+final void treeifyBin(Node<K,V>[] tab, int hash) {
+    int n, index;
+    Node<K,V> e;
+    // 如果 table 长度 < 64，优先扩容而非树化
+    if (tab == null || (n = tab.length) < MIN_TREEIFY_CAPACITY)
+        resize();
+    else if ((e = tab[index = (n - 1) & hash]) != null) {
+        // table 长度 >= 64 且桶内链表长度 >= 8，才真正树化
+        TreeNode<K,V> hd = null, tl = null;
+        do {
+            TreeNode<K,V> p = replacementTreeNode(e, null);
+            // 构建双向链接的 TreeNode
+            if (tl == null) hd = p;
+            else { p.prev = tl; tl.next = p; }
+            tl = p;
+        } while ((e = e.next) != null);
+        if ((tab[index] = hd) != null)
+            hd.treeify(tab);  // 执行红黑树化
+    }
+}
+```
+
+树化让最坏情况从 O(n) 降低到 O(log n)，有效防止哈希碰撞攻击（即攻击者构造大量相同哈希的 key，使 HashMap 退化为链表）。
+
+### 树化阈值为什么是 8？
+
+根据泊松分布，当负载因子为 0.75 时，一个桶中有 8 个节点的概率约为 **0.00000006**，几乎不可能在正常使用下发生。如果出现，几乎可以确定是 `hashCode()` 实现有严重问题或遭到哈希攻击。
+
+## 性能特性与使用建议
+
+### 时间复杂度
+
+| 操作 | 平均 | 最坏（纯链表，无树化） | 最坏（有树化） |
+|------|------|---------------------|--------------|
+| `get` | O(1) | O(n) | O(log n) |
+| `put` | O(1) | O(n) | O(log n) |
+| `remove` | O(1) | O(n) | O(log n) |
+| `containsKey` | O(1) | O(n) | O(log n) |
+
+### 线程安全问题
+
+```java
+// ❌ HashMap 不是线程安全的
+// 多线程并发 put 可能导致：
+// 1. 数据丢失（两个线程同时写同一个桶）
+// 2. 死循环（JDK 7 的头插法在扩容时可能形成环形链表，JDK 8 改为尾插法已修复）
+// 3. get 返回 null（写操作未完成时读取）
+
+// ✅ 线程安全替代方案
+// 方案1：ConcurrentHashMap（推荐，高并发性能最好）
+Map<String, Integer> map1 = new ConcurrentHashMap<>();
+
+// 方案2：Collections.synchronizedMap（所有操作加同一把锁，并发性能差）
+Map<String, Integer> map2 = Collections.synchronizedMap(new HashMap<>());
+
+// 方案3：Hashtable（遗留类，与 synchronizedMap 类似，不推荐新代码使用）
+Map<String, Integer> map3 = new Hashtable<>();
+```
+
+### 关于 null 键
+
+HashMap 允许一个 null key，存储在 `table[0]`（`hash(null) = 0`）：
+
+```java
+Map<String, String> map = new HashMap<>();
+map.put(null, "null-value");
+System.out.println(map.get(null)); // "null-value"
+
+// ConcurrentHashMap 和 Hashtable 不允许 null key/value
+ConcurrentHashMap<String, String> chm = new ConcurrentHashMap<>();
+chm.put(null, "value"); // NullPointerException!
+```
+
+### 初始容量优化示例
+
+```java
+import com.google.common.collect.Maps;
+
+// 场景：已知将存储约 1000 个元素
+int expectedSize = 1000;
+
+// ❌ 使用默认容量 16，会触发多次扩容（16→32→64→...→1024→2048）
+Map<String, Integer> map1 = new HashMap<>();
+
+// ✅ 方式一：手动计算初始容量（ceil(1000/0.75) = 1334，取 2048 最近幂次）
+Map<String, Integer> map2 = new HashMap<>(2048);
+
+// ✅ 方式二：Guava 自动计算（推荐）
+Map<String, Integer> map3 = Maps.newHashMapWithExpectedSize(1000);
+
+// ✅ 方式三：JDK 19+ 的 HashMap.newHashMap(expectedSize)
+// Map<String, Integer> map4 = HashMap.newHashMap(1000);
+```

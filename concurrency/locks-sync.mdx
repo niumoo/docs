@@ -1,0 +1,492 @@
+---
+title: "Java 并发同步：synchronized、volatile 与 Lock"
+sidebarTitle: "锁与同步"
+description: "全面讲解 Java 并发同步机制，涵盖 synchronized、volatile、ReentrantLock、原子类与死锁预防，附详细代码示例。"
+---
+
+在多线程程序中，多个线程同时访问共享资源会引发**竞态条件**（Race Condition）。Java 提供了多层次的同步机制，从简单的 `synchronized` 关键字到功能强大的 `Lock` 接口，让你能够根据场景选择最合适的工具。
+
+## 锁类型总览
+
+在深入具体 API 之前，先了解 Java 并发中常见的锁分类：
+
+| 分类维度 | 类型 | 说明 |
+|----------|------|------|
+| 竞争策略 | 乐观锁 | 假设无冲突，写时检查（CAS），如 `AtomicInteger` |
+| 竞争策略 | 悲观锁 | 假设有冲突，先加锁，如 `synchronized`、`ReentrantLock` |
+| 公平性 | 公平锁 | 按申请顺序分配锁，避免饥饿，吞吐量略低 |
+| 公平性 | 非公平锁 | 允许插队，吞吐量高，可能导致饥饿（默认） |
+| 占有模式 | 独占锁（排他锁） | 同一时刻只有一个线程持有，如 `ReentrantLock` |
+| 占有模式 | 共享锁 | 多个线程可同时持有读锁，如 `ReadWriteLock` |
+| 可重入性 | 重入锁 | 同一线程可多次获取同一把锁，如 `synchronized`、`ReentrantLock` |
+| 等待策略 | 自旋锁 | 获取失败后循环忙等，适合锁持有时间极短的场景 |
+
+## synchronized
+
+`synchronized` 是 Java 最基础的同步机制，基于**监视器（Monitor）**实现。每个 Java 对象都关联一个监视器锁。
+
+### 方法级同步
+
+```java
+public class BankAccount {
+    private double balance;
+
+    // 实例方法同步：锁住 this 对象
+    public synchronized void deposit(double amount) {
+        if (amount <= 0) throw new IllegalArgumentException("金额必须为正数");
+        balance += amount;
+        System.out.println(Thread.currentThread().getName()
+            + " 存入 " + amount + "，余额: " + balance);
+    }
+
+    // 静态方法同步：锁住 BankAccount.class 对象
+    public static synchronized int getInterestRate() {
+        return 3; // 年利率
+    }
+
+    public double getBalance() {
+        return balance;
+    }
+}
+```
+
+### 块级同步
+
+同步块比同步方法更细粒度，可以减少锁的持有时间，提升并发性能：
+
+```java
+public class OrderService {
+    private final Object inventoryLock = new Object(); // 专用锁对象
+    private final Object logLock = new Object();
+
+    private int inventory = 100;
+
+    public void placeOrder(int quantity) {
+        // 只对库存操作加锁，而不是整个方法
+        synchronized (inventoryLock) {
+            if (inventory < quantity) {
+                throw new RuntimeException("库存不足");
+            }
+            inventory -= quantity;
+        }
+
+        // 日志操作使用独立的锁
+        synchronized (logLock) {
+            System.out.println("订单记录：扣减库存 " + quantity
+                + "，剩余: " + inventory);
+        }
+    }
+}
+```
+
+### 可重入性演示
+
+`synchronized` 是可重入的，同一线程可以多次获取同一把锁：
+
+```java
+public class ReentrantDemo {
+    public synchronized void outer() {
+        System.out.println("外层方法");
+        inner(); // 同一线程再次获取锁，不会死锁
+    }
+
+    public synchronized void inner() {
+        System.out.println("内层方法");
+    }
+}
+```
+
+## volatile
+
+`volatile` 关键字解决了两个问题：**可见性**和**有序性**，但不保证复合操作的原子性。
+
+### 可见性保证
+
+```java
+public class VolatileVisibilityDemo {
+    // 没有 volatile：worker 线程可能永远看不到 running = false
+    // 加了 volatile：对 running 的写立即对所有线程可见
+    private volatile boolean running = true;
+
+    public void stop() {
+        running = false; // 对其他线程立即可见
+    }
+
+    public void work() {
+        while (running) {
+            // 执行工作...
+        }
+        System.out.println("工作线程已停止");
+    }
+}
+```
+
+### happens-before 规则
+
+`volatile` 写操作 **happens-before** 后续对同一变量的读操作。这意味着写之前的所有操作，对读之后的操作都可见。
+
+### 双重检查锁定（DCL）单例模式
+
+```java
+public class Singleton {
+    // volatile 防止指令重排序，确保 instance 初始化完全可见
+    private static volatile Singleton instance;
+
+    private Singleton() {}
+
+    public static Singleton getInstance() {
+        if (instance == null) {              // 第一次检查（无锁）
+            synchronized (Singleton.class) {
+                if (instance == null) {      // 第二次检查（加锁后）
+                    instance = new Singleton();
+                    // 对象创建分三步：
+                    // 1. 分配内存
+                    // 2. 初始化对象
+                    // 3. 将 instance 指向内存地址
+                    // 没有 volatile，步骤 2 和 3 可能重排序，
+                    // 导致另一个线程拿到未初始化完成的对象
+                }
+            }
+        }
+        return instance;
+    }
+}
+```
+
+<Warning>
+  `volatile` 不能替代 `synchronized`。`i++` 这类操作（读-改-写）即使加了 `volatile` 也不是原子的，需要使用 `AtomicInteger` 或 `synchronized`。
+</Warning>
+
+## ReentrantLock
+
+`ReentrantLock` 是 `synchronized` 的显式替代，提供了更强大的功能：可中断等待、超时获取、公平锁选项。
+
+```java
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.concurrent.TimeUnit;
+
+public class ReentrantLockDemo {
+    private final ReentrantLock lock = new ReentrantLock(false); // false = 非公平锁（默认）
+    private int count = 0;
+
+    // 基本用法：必须在 try-finally 中使用
+    public void increment() {
+        lock.lock();
+        try {
+            count++;
+        } finally {
+            lock.unlock(); // 确保锁一定被释放
+        }
+    }
+
+    // tryLock：尝试获取锁，不阻塞
+    public boolean tryIncrement() {
+        if (lock.tryLock()) {
+            try {
+                count++;
+                return true;
+            } finally {
+                lock.unlock();
+            }
+        }
+        return false; // 获取失败，可以做其他事
+    }
+
+    // 带超时的 tryLock
+    public boolean timedIncrement() throws InterruptedException {
+        if (lock.tryLock(500, TimeUnit.MILLISECONDS)) {
+            try {
+                count++;
+                return true;
+            } finally {
+                lock.unlock();
+            }
+        }
+        System.out.println("获取锁超时，放弃操作");
+        return false;
+    }
+
+    // lockInterruptibly：等待锁的过程中可被中断
+    public void interruptibleIncrement() throws InterruptedException {
+        lock.lockInterruptibly(); // 若等待中收到中断信号，抛出 InterruptedException
+        try {
+            count++;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    public int getCount() { return count; }
+}
+```
+
+<Note>
+  `ReentrantLock` 的 `lock()` 调用必须在 `try` 块**外面**，`unlock()` 必须在 `finally` 块中。如果 `lock()` 在 `try` 内部，一旦 `lock()` 抛出异常，`finally` 中的 `unlock()` 会对未持有的锁解锁，抛出新的异常。
+</Note>
+
+## ReentrantReadWriteLock
+
+当读操作远多于写操作时，使用读写锁可以大幅提升吞吐量：多个读线程可同时持有读锁，但写锁是独占的。
+
+```java
+import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.HashMap;
+import java.util.Map;
+
+public class CachedDataStore {
+    private final Map<String, String> cache = new HashMap<>();
+    private final ReentrantReadWriteLock rwLock = new ReentrantReadWriteLock();
+    private final ReentrantReadWriteLock.ReadLock readLock = rwLock.readLock();
+    private final ReentrantReadWriteLock.WriteLock writeLock = rwLock.writeLock();
+
+    // 多个线程可同时读
+    public String get(String key) {
+        readLock.lock();
+        try {
+            return cache.get(key);
+        } finally {
+            readLock.unlock();
+        }
+    }
+
+    // 写操作独占
+    public void put(String key, String value) {
+        writeLock.lock();
+        try {
+            cache.put(key, value);
+            System.out.println("写入缓存: " + key + " = " + value);
+        } finally {
+            writeLock.unlock();
+        }
+    }
+
+    // 锁降级：持有写锁时可以获取读锁，然后释放写锁
+    public String putAndGet(String key, String value) {
+        writeLock.lock();
+        try {
+            cache.put(key, value);
+            readLock.lock(); // 锁降级：写锁持有期间获取读锁
+        } finally {
+            writeLock.unlock(); // 释放写锁，保留读锁
+        }
+        try {
+            return cache.get(key); // 在读锁保护下读取
+        } finally {
+            readLock.unlock();
+        }
+    }
+}
+```
+
+## LockSupport
+
+`LockSupport` 是线程阻塞工具类，是构建同步器的基础原语。`park()` 阻塞当前线程，`unpark(thread)` 唤醒指定线程。
+
+```java
+import java.util.concurrent.locks.LockSupport;
+
+public class LockSupportDemo {
+
+    public static void main(String[] args) throws InterruptedException {
+        Thread worker = new Thread(() -> {
+            System.out.println("worker 开始，即将 park");
+            LockSupport.park(); // 阻塞，等待许可
+            System.out.println("worker 被唤醒，继续执行");
+        });
+
+        worker.start();
+        Thread.sleep(1000);
+
+        System.out.println("主线程调用 unpark 唤醒 worker");
+        LockSupport.unpark(worker); // 给 worker 一个许可
+        worker.join();
+    }
+}
+```
+
+<Tip>
+  `LockSupport.unpark()` 可以在 `park()` 之前调用，许可会被缓存，下次 `park()` 会立即返回。这与 `wait()/notify()` 不同（`notify()` 必须在 `wait()` 之后才有效）。
+</Tip>
+
+## 原子操作类
+
+`java.util.concurrent.atomic` 包提供了基于 CAS（Compare-And-Swap）的无锁原子操作，性能优于 `synchronized`。
+
+```java
+import java.util.concurrent.atomic.*;
+
+public class AtomicDemo {
+
+    public static void main(String[] args) throws InterruptedException {
+        // AtomicInteger：原子整数
+        AtomicInteger counter = new AtomicInteger(0);
+        counter.incrementAndGet();          // 原子自增，返回新值
+        counter.getAndIncrement();          // 原子自增，返回旧值
+        counter.addAndGet(5);               // 原子加 5，返回新值
+        counter.compareAndSet(7, 10);       // CAS：期望值 7，新值 10
+
+        System.out.println("counter = " + counter.get());
+
+        // AtomicLong：原子长整数
+        AtomicLong requestId = new AtomicLong(1000);
+        long nextId = requestId.getAndIncrement();
+        System.out.println("请求 ID: " + nextId);
+
+        // AtomicReference：原子对象引用
+        AtomicReference<String> atomicStr = new AtomicReference<>("初始值");
+        boolean updated = atomicStr.compareAndSet("初始值", "新值");
+        System.out.println("更新成功: " + updated + "，当前值: " + atomicStr.get());
+
+        // 并发测试：10 个线程各自递增 1000 次
+        AtomicInteger sharedCounter = new AtomicInteger(0);
+        Thread[] threads = new Thread[10];
+        for (int i = 0; i < 10; i++) {
+            threads[i] = new Thread(() -> {
+                for (int j = 0; j < 1000; j++) {
+                    sharedCounter.incrementAndGet();
+                }
+            });
+            threads[i].start();
+        }
+        for (Thread t : threads) t.join();
+        System.out.println("期望值 10000，实际值: " + sharedCounter.get()); // 10000
+    }
+}
+```
+
+### AtomicStampedReference — 解决 ABA 问题
+
+```java
+import java.util.concurrent.atomic.AtomicStampedReference;
+
+// ABA 问题：A→B→A，CAS 无法感知中间的变化
+// AtomicStampedReference 通过版本号（stamp）解决此问题
+AtomicStampedReference<String> ref =
+    new AtomicStampedReference<>("A", 0); // 初始值 A，版本号 0
+
+int[] stampHolder = new int[1];
+String current = ref.get(stampHolder); // 获取当前值和版本号
+int currentStamp = stampHolder[0];
+
+// CAS 同时校验值和版本号
+boolean success = ref.compareAndSet(
+    "A",            // 期望值
+    "C",            // 新值
+    currentStamp,   // 期望版本号
+    currentStamp + 1 // 新版本号
+);
+System.out.println("更新成功: " + success);
+```
+
+## 死锁
+
+死锁是并发编程中的典型问题——两个或多个线程互相等待对方释放锁，导致永久阻塞。
+
+### 死锁示例
+
+```java
+public class DeadlockDemo {
+    private static final Object lockA = new Object();
+    private static final Object lockB = new Object();
+
+    public static void main(String[] args) {
+        Thread t1 = new Thread(() -> {
+            synchronized (lockA) {
+                System.out.println("t1 持有 lockA，等待 lockB");
+                try { Thread.sleep(100); } catch (InterruptedException e) {}
+                synchronized (lockB) { // 等待 t2 释放 lockB
+                    System.out.println("t1 持有 lockB");
+                }
+            }
+        }, "t1");
+
+        Thread t2 = new Thread(() -> {
+            synchronized (lockB) {
+                System.out.println("t2 持有 lockB，等待 lockA");
+                try { Thread.sleep(100); } catch (InterruptedException e) {}
+                synchronized (lockA) { // 等待 t1 释放 lockA
+                    System.out.println("t2 持有 lockA");
+                }
+            }
+        }, "t2");
+
+        t1.start();
+        t2.start();
+        // 两个线程永远等待，程序不会结束
+    }
+}
+```
+
+### 死锁的四个必要条件
+
+1. **互斥**：资源同一时刻只能被一个线程持有
+2. **持有并等待**：线程持有资源的同时等待其他资源
+3. **不可剥夺**：资源只能由持有者主动释放
+4. **循环等待**：线程间形成环形的等待链
+
+### 如何避免死锁
+
+```java
+public class DeadlockFix {
+    private static final Object lockA = new Object();
+    private static final Object lockB = new Object();
+
+    // 方案一：固定加锁顺序，所有线程都先锁 A 再锁 B
+    public static void method1() {
+        synchronized (lockA) {
+            synchronized (lockB) {
+                System.out.println("方案一：固定顺序加锁");
+            }
+        }
+    }
+
+    // 方案二：使用 tryLock 超时获取，获取失败则释放已持有的锁
+    private static final java.util.concurrent.locks.ReentrantLock rLockA =
+        new java.util.concurrent.locks.ReentrantLock();
+    private static final java.util.concurrent.locks.ReentrantLock rLockB =
+        new java.util.concurrent.locks.ReentrantLock();
+
+    public static void method2() throws InterruptedException {
+        while (true) {
+            if (rLockA.tryLock(100, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                try {
+                    if (rLockB.tryLock(100, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                        try {
+                            System.out.println("方案二：tryLock 超时，避免死锁");
+                            return;
+                        } finally {
+                            rLockB.unlock();
+                        }
+                    }
+                } finally {
+                    rLockA.unlock();
+                }
+            }
+            // 获取失败，短暂等待后重试
+            Thread.sleep(10);
+        }
+    }
+}
+```
+
+<Steps>
+  <Step title="检测死锁">
+    使用 `jstack <pid>` 命令生成线程转储，JVM 会自动检测并报告死锁信息，显示各线程持有和等待的锁。
+  </Step>
+  <Step title="分析原因">
+    查找循环等待链，确定哪些线程和锁参与了死锁。
+  </Step>
+  <Step title="修复">
+    统一加锁顺序、使用 `tryLock` 带超时、减小锁粒度，或使用更高层的并发工具。
+  </Step>
+</Steps>
+
+## 小结
+
+| 工具 | 适用场景 | 优点 | 注意事项 |
+|------|----------|------|----------|
+| `synchronized` | 简单同步场景 | 简单易用，JVM 自动优化 | 不支持超时和中断 |
+| `volatile` | 状态标志、单一变量可见性 | 开销极小 | 不保证复合操作原子性 |
+| `ReentrantLock` | 需要高级特性（超时、中断、公平） | 功能强大、灵活 | 必须手动释放 |
+| `ReadWriteLock` | 读多写少 | 读并发性高 | 写锁独占，可能饥饿 |
+| `AtomicXxx` | 单个变量的原子操作 | 无锁，性能高 | 仅适合单个变量 |

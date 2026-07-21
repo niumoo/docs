@@ -1,0 +1,306 @@
+---
+title: "Spring Boot 多模块项目：结构设计与常见踩坑"
+sidebarTitle: "多模块"
+description: "详解 Spring Boot 多模块项目的父 POM 配置、模块划分策略、依赖管理、常见的扫描和打包陷阱，以及标准化的构建命令。"
+---
+
+随着业务规模增长，单模块项目会变得越来越臃肿，代码边界模糊、编译耗时长、各模块耦合严重。将项目拆分为多模块（Multi-Module）Maven 项目，能够清晰划分各层职责，实现公共代码复用，并支持按模块独立构建和部署。本文将以一个完整的电商系统为例，详细讲解多模块项目的结构设计、依赖管理，以及开发中最常遇到的踩坑点。
+
+## 为什么使用多模块
+
+<CardGroup cols={2}>
+  <Card title="职责分离" icon="puzzle-piece">
+    将 domain、service、repository、web 各层拆分为独立模块，各模块只依赖下层，代码边界清晰。
+  </Card>
+  <Card title="代码复用" icon="copy">
+    公共的工具类、DTO、异常定义放在 common 模块，多个业务模块共同依赖，避免重复代码。
+  </Card>
+  <Card title="独立构建" icon="hammer">
+    可以只构建变更的模块，配合 `mvn -pl -am` 参数实现增量构建，大幅减少 CI/CD 耗时。
+  </Card>
+  <Card title="版本统一" icon="tag">
+    通过父 POM 的 `<dependencyManagement>` 统一管理所有子模块的依赖版本，杜绝版本冲突。
+  </Card>
+</CardGroup>
+
+## 项目结构示例
+
+以一个简化的电商系统为例：
+
+```
+mall-parent/                    ← 父项目（packaging=pom）
+├── pom.xml                     ← 父 POM，管理版本和模块
+├── mall-common/                ← 公共模块：工具类、枚举、异常、DTO
+│   └── pom.xml
+├── mall-domain/                ← 领域模块：实体类、Repository 接口
+│   └── pom.xml
+├── mall-service/               ← 业务逻辑层：Service 实现
+│   └── pom.xml
+└── mall-web/                   ← Web 层：Controller、启动类（可运行）
+    └── pom.xml
+```
+
+## 父 POM 配置
+
+父 POM 是整个多模块项目的核心，`packaging` 必须设为 `pom`：
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0
+         http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <!-- 继承 Spring Boot Parent，统一管理 Spring Boot 所有依赖版本 -->
+    <parent>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-parent</artifactId>
+        <version>3.3.0</version>
+        <relativePath/>
+    </parent>
+
+    <groupId>com.example.mall</groupId>
+    <artifactId>mall-parent</artifactId>
+    <version>1.0.0-SNAPSHOT</version>
+    <packaging>pom</packaging>  <!-- 关键：父项目必须是 pom -->
+    <name>mall-parent</name>
+
+    <!-- 注册子模块 -->
+    <modules>
+        <module>mall-common</module>
+        <module>mall-domain</module>
+        <module>mall-service</module>
+        <module>mall-web</module>
+    </modules>
+
+    <!-- 统一属性 -->
+    <properties>
+        <java.version>21</java.version>
+        <mybatis.version>3.0.3</mybatis.version>
+        <pagehelper.version>2.1.0</pagehelper.version>
+    </properties>
+
+    <!--
+        dependencyManagement：只声明版本，不实际引入依赖。
+        子模块在 <dependencies> 中引入时无需指定 version。
+    -->
+    <dependencyManagement>
+        <dependencies>
+            <!-- 子模块间互相依赖时，也统一在此管理版本 -->
+            <dependency>
+                <groupId>com.example.mall</groupId>
+                <artifactId>mall-common</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.example.mall</groupId>
+                <artifactId>mall-domain</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.example.mall</groupId>
+                <artifactId>mall-service</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <!-- 第三方依赖版本管理 -->
+            <dependency>
+                <groupId>org.mybatis.spring.boot</groupId>
+                <artifactId>mybatis-spring-boot-starter</artifactId>
+                <version>${mybatis.version}</version>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+</project>
+```
+
+## 各模块 pom.xml 配置
+
+**mall-common（公共模块，无 Spring Boot 启动）：**
+
+```xml
+<project>
+    <parent>
+        <groupId>com.example.mall</groupId>
+        <artifactId>mall-parent</artifactId>
+        <version>1.0.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>mall-common</artifactId>
+    <packaging>jar</packaging>
+
+    <dependencies>
+        <!-- 只引入最基础的依赖 -->
+        <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+            <optional>true</optional>
+        </dependency>
+    </dependencies>
+
+    <!-- 注意：公共模块不能有 spring-boot-maven-plugin！-->
+</project>
+```
+
+**mall-web（可运行模块，包含启动类）：**
+
+```xml
+<project>
+    <parent>
+        <groupId>com.example.mall</groupId>
+        <artifactId>mall-parent</artifactId>
+        <version>1.0.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>mall-web</artifactId>
+
+    <dependencies>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+        <!-- 依赖其他模块，无需指定 version（已在父 POM 管理） -->
+        <dependency>
+            <groupId>com.example.mall</groupId>
+            <artifactId>mall-service</artifactId>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <!--
+                spring-boot-maven-plugin 只放在可运行模块！
+                放在公共/领域模块会导致打出的 fat jar 结构错误
+            -->
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+        </plugins>
+    </build>
+</project>
+```
+
+## 启动类放置位置
+
+`@SpringBootApplication` 注解的类必须放在模块的**根包**下，否则组件扫描不到其他包的 Bean：
+
+```java
+// mall-web 模块的启动类
+// 包路径：com.example.mall （根包）
+package com.example.mall;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+
+@SpringBootApplication
+public class MallApplication {
+    public static void main(String[] args) {
+        SpringApplication.run(MallApplication.class, args);
+    }
+}
+```
+
+如果子模块的包路径不在 `com.example.mall` 下，默认的组件扫描会找不到这些 Bean。此时需要显式指定：
+
+```java
+@SpringBootApplication(scanBasePackages = {
+    "com.example.mall",
+    "com.example.other.module"  // 其他需要扫描的包
+})
+public class MallApplication { ... }
+```
+
+## 常见踩坑指南
+
+<AccordionGroup>
+  <Accordion title="坑一：@ComponentScan 扫描不到子模块的 Bean">
+    **现象：** 子模块的 `@Service`、`@Repository` 等 Bean 无法被注入，报 `NoSuchBeanDefinitionException`。
+
+    **原因：** 子模块的包名不在启动类所在包的子树下，默认扫描范围不覆盖。
+
+    **解决：** 统一规划包名，确保所有模块的包名都以启动类所在包为前缀（如 `com.example.mall.*`）；或使用 `scanBasePackages` 显式指定扫描范围。
+
+    ```java
+    // 好的包名规划
+    // mall-common: com.example.mall.common.*
+    // mall-domain: com.example.mall.domain.*
+    // mall-service: com.example.mall.service.*
+    // mall-web:     com.example.mall.web.*（启动类在 com.example.mall）
+    ```
+  </Accordion>
+  <Accordion title="坑二：spring-boot-maven-plugin 加在了错误的模块">
+    **现象：** 执行 `mvn package` 后，`mall-common.jar` 无法被其他项目引用，解压后看到 `BOOT-INF/` 目录。
+
+    **原因：** `spring-boot-maven-plugin` 会将 jar 重新打包成 fat jar（含所有依赖），其内部结构和普通 jar 不同，不能作为依赖被引用。
+
+    **解决：** `spring-boot-maven-plugin` 只配置在有 `main` 方法的可运行模块（通常是 `mall-web`）。
+
+    ```xml
+    <!-- 如果父 POM 配置了此插件，子库模块需要显式跳过重打包 -->
+    <plugin>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-maven-plugin</artifactId>
+        <configuration>
+            <skip>true</skip>
+        </configuration>
+    </plugin>
+    ```
+  </Accordion>
+  <Accordion title="坑三：模块间循环依赖">
+    **现象：** Maven 构建报错：`The projects in the reactor contain a cyclic reference`。
+
+    **原因：** 模块 A 依赖模块 B，同时模块 B 也依赖模块 A。
+
+    **解决：** 严格遵守单向依赖原则：`web → service → domain → common`，绝不允许逆向依赖。如果两个模块互相需要对方的内容，通常意味着这部分代码应该提取到更底层的 common 模块。
+  </Accordion>
+  <Accordion title="坑四：MyBatis XML Mapper 文件找不到">
+    **现象：** 启动报错 `Invalid bound statement (not found)`，或 Mapper XML 中的 SQL 无法被识别。
+
+    **原因：** Mapper XML 文件放在子模块（如 `mall-domain`）的 resources 目录下，但 MyBatis 的 `mapper-locations` 配置在 `mall-web` 中，classpath 可以扫到，但有时构建顺序或配置路径写错会导致找不到。
+
+    **解决：** 在 `application.yml` 中使用 `classpath*:mapper/**/*.xml`（注意 `classpath*` 而非 `classpath`），`classpath*` 会扫描所有 jar 中的同名路径。
+
+    ```yaml
+    mybatis:
+      mapper-locations: classpath*:mapper/**/*.xml
+    ```
+  </Accordion>
+  <Accordion title="坑五：JPA 实体类扫描不到子模块">
+    **现象：** 启动报错实体类找不到，或 `ddl-auto=update` 不生成某些表。
+
+    **原因：** JPA 默认只扫描主启动类所在包下的 `@Entity` 类。
+
+    **解决：** 在 `@EntityScan` 注解中显式指定实体类所在的包：
+
+    ```java
+    @SpringBootApplication
+    @EntityScan(basePackages = "com.example.mall.domain.entity")
+    @EnableJpaRepositories(basePackages = "com.example.mall.domain.repository")
+    public class MallApplication { ... }
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## 构建命令
+
+```bash
+# 构建整个项目（从根目录执行）
+mvn clean package
+
+# 只构建 mall-web 及其所有依赖的模块（-am 表示 also-make）
+mvn clean package -pl mall-web -am
+
+# 跳过测试快速构建
+mvn clean package -DskipTests
+
+# 只构建特定模块，不构建依赖（-pl 多个模块用逗号分隔）
+mvn clean install -pl mall-common,mall-domain
+
+# 构建时指定 Profile
+mvn clean package -pl mall-web -am -P prod
+```
+
+<Note>
+在开发阶段，推荐先执行 `mvn clean install` 将所有子模块安装到本地 Maven 仓库，之后再单独构建某个模块时就能正确解析依赖。直接执行 `mvn clean package` 不会安装到本地仓库，可能导致模块间依赖解析失败。
+</Note>
