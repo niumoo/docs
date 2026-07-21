@@ -153,17 +153,21 @@ String result2 = switch (day) {
 };
 System.out.println(result2); // 正在处理 day=3 \n 工作日早期（第 3 天）
 
-// 在方法中使用 Switch 表达式
+// 在方法中处理 null 时，switch 表达式本身不支持 null 匹配（Java 14）
+// 须在 switch 之前判断 null：
 public static String describe(Object obj) {
-    return switch (obj) {
-        case Integer i when i > 0 -> "正整数: " + i;
-        case Integer i            -> "非正整数: " + i;
-        case String s             -> "字符串: " + s;
-        case null                 -> "空值";
-        default                   -> "其他: " + obj;
+    if (obj == null) return "空值";
+    return switch (obj.getClass().getSimpleName()) {
+        case "Integer" -> "整数: " + obj;
+        case "String"  -> "字符串: " + obj;
+        default        -> "其他: " + obj;
     };
 }
 ```
+
+<Info>
+类型模式匹配（`case Integer i`、`case String s`）和守卫子句（`when`）是 **Java 21** 正式引入的特性（[JEP 441](https://openjdk.org/jeps/441)），在 Java 14 的 switch 表达式中尚不支持。详细用法请参见 [Java 18–22 章节](/java-features/java18-to-22)。
+</Info>
 
 ---
 

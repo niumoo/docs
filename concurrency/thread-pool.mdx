@@ -248,7 +248,9 @@ public class ScheduledPoolDemo {
         ScheduledFuture<?> fixedDelay = scheduler.scheduleWithFixedDelay(
             () -> {
                 System.out.println("[fixedDelay] 执行中...");
-                try { Thread.sleep(500); } catch (InterruptedException e) {}
+                try { Thread.sleep(500); } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt(); // 恢复中断标志
+                }
             },
             1, 2, TimeUnit.SECONDS
         );
@@ -265,7 +267,12 @@ public class ScheduledPoolDemo {
 ## submit() vs execute()
 
 ```java
-ExecutorService executor = Executors.newFixedThreadPool(2);
+// 使用手动创建的线程池（避免 Executors 工厂方法的 OOM 风险）
+ExecutorService executor = new ThreadPoolExecutor(
+    2, 4, 60L, TimeUnit.SECONDS,
+    new ArrayBlockingQueue<>(100),
+    new ThreadPoolExecutor.CallerRunsPolicy()
+);
 
 // execute()：提交 Runnable，无返回值，异常会被直接抛出（可能被线程吞掉）
 executor.execute(() -> System.out.println("execute 任务"));
@@ -280,8 +287,8 @@ Future<String> future = executor.submit(() -> {
 Future<?> runnableFuture = executor.submit(() -> System.out.println("submit Runnable"));
 
 try {
-    String result = future.get();                          // 阻塞等待结果
-    String resultWithTimeout = future.get(2, TimeUnit.SECONDS); // 带超时
+    // 带超时地等待结果（推荐方式，避免永久阻塞）
+    String result = future.get(2, TimeUnit.SECONDS);
     System.out.println("结果: " + result);
 } catch (ExecutionException e) {
     System.out.println("任务执行异常: " + e.getCause());
@@ -382,10 +389,13 @@ public static void gracefulShutdown(ExecutorService executor) {
 ## 监控线程池运行状态
 
 ```java
-ThreadPoolExecutor executor = (ThreadPoolExecutor) Executors.newFixedThreadPool(4);
+// 手动创建，便于获取 ThreadPoolExecutor 特有的监控方法
+ThreadPoolExecutor executor = new ThreadPoolExecutor(
+    4, 4, 0L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(500)
+);
 
-// 定期打印线程池状态
-ScheduledExecutorService monitor = Executors.newSingleThreadScheduledExecutor();
+// 定期打印线程池状态（监控任务本身使用单线程调度器）
+ScheduledExecutorService monitor = new ScheduledThreadPoolExecutor(1);
 monitor.scheduleAtFixedRate(() -> {
     System.out.printf(
         "线程池状态 | 活跃线程: %d | 已完成任务: %d | 待处理任务: %d | 线程总数: %d%n",

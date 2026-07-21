@@ -143,7 +143,8 @@ public class OrderService {
 
     public void processOrder(String orderId, List<Item> items) {
         OrderProcessedEvent event = new OrderProcessedEvent();
-        event.begin(); // 开始计时
+        long startNanos = System.nanoTime(); // 手动计时：begin() 记录 JFR 时间戳，但 Duration 字段需自行计算
+        event.begin(); // 开始计时（让 JFR 记录 startTime）
 
         boolean success = false;
         try {
@@ -154,7 +155,7 @@ public class OrderService {
             event.orderId = orderId;
             event.itemCount = items.size();
             event.success = success;
-            event.durationMs = event.getDuration().toMillis();
+            event.durationMs = (System.nanoTime() - startNanos) / 1_000_000L; // 自行计算耗时
             event.commit(); // 提交事件到 JFR 缓冲区
         }
     }
@@ -172,10 +173,13 @@ JFR 录制的 `.jfr` 文件是二进制格式，需要通过 **JMC** 进行可�
 ### 安装 JMC
 
 ```bash
-# 下载并解压 JMC
-tar -xzf jmc-9.0.0_linux-x64.tar.gz
-cd jmc-9.0.0-RELEASE/JDK\ Mission\ Control.app/Contents/MacOS/
-./jmc
+# 以 Linux x64 为例，从 https://jdk.java.net/jmc 下载对应平台的压缩包后解压运行
+tar -xzf jmc-9.1.2_linux-x64.tar.gz
+./jmc-9.1.2_linux-x64/JDK\ Mission\ Control/jmc
+
+# macOS 示例
+# tar -xzf jmc-9.1.2_macos-aarch64.tar.gz
+# open ./jmc-9.1.2_macos-aarch64/JDK\ Mission\ Control.app
 ```
 
 或者通过 SDKMAN 安装：

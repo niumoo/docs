@@ -1,7 +1,7 @@
 ---
-title: "Linux 常用命令与工具：Java 开发者实用技巧"
+title: "Linux 命令使用手册：Java 开发者必备运维排查与调试技巧"
 sidebarTitle: "Linux 技巧"
-description: "Java 开发者必备的 Linux 实用技巧：crontab 定时任务、Tomcat 多实例配置、进程端口排查命令、日志分析与环境变量配置，附实用示例。"
+description: "Java 开发者必备 Linux 实用技巧：crontab 定时任务语法与环境变量配置、Tomcat 多实例端口规划、进程与端口排查命令（jps/lsof/ss）、日志分析与多 JDK 版本管理。"
 ---
 
 作为 Java 开发者，服务器运维知识是必不可少的。掌握这些 Linux 技巧，能让你在排查线上问题、配置服务、管理定时任务时更加得心应手。
@@ -30,7 +30,7 @@ crontab -u username -l
 
 ### 语法格式
 
-```
+```text
 ┌────────── 分钟 (0-59)
 │  ┌─────── 小时 (0-23)
 │  │  ┌──── 日期 (1-31)

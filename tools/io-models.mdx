@@ -1,7 +1,7 @@
 ---
-title: "Java IO 通信模型：BIO、NIO 与多路复用 IO"
+title: "Java IO 通信模型详解：BIO 阻塞、NIO 多路复用与 AIO"
 sidebarTitle: "IO 模型"
-description: "深入理解 Java BIO、NIO 与 AIO 通信模型的工作原理，掌握 Channel、Buffer、Selector 多路复用机制，了解 Netty 框架的应用场景。"
+description: "深入对比 Java BIO、NIO 与 AIO 三种 IO 模型：BIO 一连接一线程、NIO Channel/Buffer/Selector 多路复用机制、AIO 异步回调，以及 Netty 生产级 NIO 框架骨架示例。"
 ---
 
 IO 模型决定了服务器处理网络连接的方式，直接影响系统的并发能力。Java 经历了从 BIO 到 NIO 再到 AIO 的演进，理解这些模型的本质差异，是优化高并发服务的基础。
@@ -14,7 +14,7 @@ BIO 是 Java 最早的 IO 模型，每个客户端连接对应一个线程，线
 
 ### 工作原理
 
-```
+```text
 客户端1 ──→ 线程1（阻塞等待）
 客户端2 ──→ 线程2（阻塞等待）
 客户端3 ──→ 线程3（阻塞等待）
@@ -76,7 +76,7 @@ Java 1.4 引入 `java.nio` 包，核心三要素是 **Channel（通道）**、**
 
 ### 核心概念
 
-```
+```text
 Channel  ←→  Buffer  （数据读写必须通过 Buffer）
     ↓
 Selector（多路复用器，监听多个 Channel 的事件）
@@ -205,7 +205,7 @@ public class NioServer {
 
 多路复用（IO Multiplexing）是 NIO 的精髓：**一个线程通过 Selector 同时监控成千上万个 Channel 的 IO 事件，哪个就绪了就处理哪个**。
 
-```
+```text
               ┌─────────────┐
 客户端1  ──→  │             │
 客户端2  ──→  │   Selector  │──→ 单线程处理就绪事件

@@ -10,7 +10,7 @@ description: "全面讲解 JVM 类加载生命周期、双亲委派模型、自�
 
 一个类从磁盘上的 `.class` 文件到 JVM 中可以使用的类型，需要经历以下 7 个阶段：
 
-```
+```text
 加载     链接                          初始化   使用    卸载
 (Loading)  (Linking)                  (Init)  (Using) (Unloading)
    │     ┌──────────────────────────┐    │       │       │
@@ -96,7 +96,7 @@ public class Main {
 
 ### 三层类加载器（JDK 8）
 
-```
+```text
 Bootstrap ClassLoader（启动类加载器）
         │ 委派
         ▼

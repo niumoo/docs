@@ -12,7 +12,7 @@ Lambda 表达式让你可以将一段代码作为参数传递，实现行为参�
 
 ### 基本语法
 
-```
+```text
 (参数列表) -> 表达式
 (参数列表) -> { 语句块; }
 ```
@@ -340,7 +340,7 @@ List<String> names = Arrays.asList(
 List<String> filtered = names.stream()
         .filter(name -> name.length() == 4)
         .collect(Collectors.toList());
-System.out.println(filtered); // [Sid, Jack, Paul]
+System.out.println(filtered); // [Jack, Paul]
 
 // map：将名字转为大写
 List<String> upperNames = names.stream()
@@ -532,7 +532,8 @@ Optional<String> filtered = opt.filter(s -> s.startsWith("Hello"));
 System.out.println(filtered.isPresent()); // true
 
 // 链式调用：实际项目中的典型使用场景
-Optional.ofNullable(getUserName())
+String rawName = System.getProperty("user.name");
+Optional.ofNullable(rawName)
         .map(String::trim)
         .filter(name -> !name.isEmpty())
         .ifPresent(name -> System.out.println("用户名: " + name));
@@ -739,7 +740,14 @@ names.sort(Comparator.comparingInt(String::length)
 System.out.println(names); // [Bob, Eve, Alice, Darcy, Charlie]
 
 // 5. 对自定义对象排序
-record Person(String name, int age) {}
+// （Person 是一个普通 POJO，含 name 和 age 字段及对应 getter）
+class Person {
+    final String name;
+    final int age;
+    Person(String name, int age) { this.name = name; this.age = age; }
+    String getName() { return name; }
+    int getAge() { return age; }
+}
 List<Person> people = Arrays.asList(
     new Person("Alice", 30),
     new Person("Bob", 25),
@@ -749,13 +757,13 @@ List<Person> people = Arrays.asList(
 
 // 先按年龄升序，再按名字字母序
 List<Person> sorted = people.stream()
-        .sorted(Comparator.comparingInt(Person::age)
-                .thenComparing(Person::name))
+        .sorted(Comparator.comparingInt(Person::getAge)
+                .thenComparing(Person::getName))
         .collect(Collectors.toList());
-sorted.forEach(p -> System.out.println(p.name() + ": " + p.age()));
+sorted.forEach(p -> System.out.println(p.getName() + ": " + p.getAge()));
 // Dave: 20 -> Bob: 25 -> Alice: 30 -> Charlie: 30
 ```
 
 <Note>
-在 `List.sort()` 或 `Stream.sorted()` 中使用 `Comparator.comparing...` 系列方法时，传入的是方法引用（`Person::age`），而不是直接调用（`p.age()`）。这样 `Comparator` 才能获得提取键的函数，从而正确比较元素。
+在 `List.sort()` 或 `Stream.sorted()` 中使用 `Comparator.comparing...` 系列方法时，传入的是方法引用（`Person::getAge`），而不是直接调用（`p.getAge()`）。这样 `Comparator` 才能获得提取键的函数，从而正确比较元素。
 </Note>

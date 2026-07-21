@@ -214,7 +214,7 @@ jcmd <pid> GC.run
 
 ### 识别线程状态
 
-```
+```text
 # RUNNABLE（运行中或等待系统资源）
 "worker-1" #23 prio=5 os_prio=0 tid=0x00007f82a8004000 nid=0x3e19 runnable [0x00007f82...]
    java.lang.Thread.State: RUNNABLE
@@ -238,7 +238,7 @@ jcmd <pid> GC.run
 
 JVM 会在线程转储末尾自动报告死锁：
 
-```
+```text
 Found one Java-level deadlock:
 =============================
 

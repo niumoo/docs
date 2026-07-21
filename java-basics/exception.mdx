@@ -1,7 +1,7 @@
 ---
 title: "Java 异常处理：try-catch-finally 与自定义异常"
 sidebarTitle: "异常处理"
-description: "全面讲解 Java 异常体系：Throwable、受检与非受检异常、try-catch-finally、try-with-resources、多异常捕获、throw 与 throws，以及自定义异常和最佳实践，附完整代码示例。"
+description: "讲解 Java 异常体系：受检与非受检异常、try-catch-finally、try-with-resources 及自定义异常创建与最佳实践。"
 ---
 
 健壮的程序离不开完善的异常处理。在 Java 中，**异常（Exception）** 是程序运行时发生的意外情况的规范化表示。与 C 语言用错误码处理错误不同，Java 用异常对象来传递错误信息，通过 `try-catch-finally` 机制将正常业务逻辑和错误处理逻辑分离，使代码更加清晰。本文将带你掌握 Java 完整的异常体系——从 `Throwable` 继承树、受检与非受检异常的区别，到自定义异常的创建，以及在实际开发中不可忽视的异常处理最佳实践。
@@ -12,7 +12,7 @@ description: "全面讲解 Java 异常体系：Throwable、受检与非受检异
 
 所有的异常和错误都继承自 `java.lang.Throwable`：
 
-```
+```text
 java.lang.Throwable
     ├── java.lang.Error（严重错误，程序无法恢复）
     │     ├── OutOfMemoryError    （内存溢出）

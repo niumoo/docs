@@ -1,7 +1,7 @@
 ---
 title: "CopyOnWriteArrayList 源码解析：读写分离实现"
 sidebarTitle: "CopyOnWriteArrayList"
-description: "深入解析 CopyOnWriteArrayList 的写时复制原理、快照迭代器设计、内存代价与适用场景，以及与其他线程安全 List 的性能对比。"
+description: "深入解析 CopyOnWriteArrayList 写时复制原理与快照迭代器，分析其内存代价，掌握读多写少并发场景下的 List 选型策略。"
 ---
 
 在并发编程中，如果你的场景是**读操作远多于写操作**（如事件监听器列表、配置中心的规则列表），那么使用 `Collections.synchronizedList` 的读写都加同一把锁的方案会白白浪费大量读并发能力。**`CopyOnWriteArrayList`** 通过"写时复制"（Copy-On-Write，COW）策略，让所有读操作完全**无锁**，在读多写少的场景下提供了极致的读并发性能。
@@ -22,7 +22,8 @@ public class CopyOnWriteArrayList<E>
     implements List<E>, RandomAccess, Cloneable, Serializable {
 
     // 写操作时的互斥锁（同一时刻只允许一个写线程）
-    final transient ReentrantLock lock = new ReentrantLock();
+    // JDK 11 及以前为 ReentrantLock；JDK 17 起改为普通 Object 锁（代码注释称"偏好内置监视器"）
+    final transient Object lock = new Object();
 
     // 底层数组（volatile 保证对所有线程的可见性）
     // 注意：只通过 getArray()/setArray() 访问，不直接引用
@@ -294,7 +295,7 @@ CopyOnWriteArrayList 的弱点是**写操作的内存和 CPU 开销**：
 |------|----------------------|-----------------|---------------------|
 | **线程安全** | ❌ | ✅ | ✅ |
 | **读并发** | ❌ | 读写互斥（全锁） | ✅ 完全无锁 |
-| **写并发** | ❌ | 写写互斥（全锁） | 写写互斥（ReentrantLock） |
+| **写并发** | ❌ | 写写互斥（全锁） | 写写互斥（synchronized 内置锁） |
 | **迭代安全** | ❌（CME） | ❌（需手动加锁） | ✅（快照迭代） |
 | **写操作内存** | O(1) ~ 均摊 | O(1) ~ 均摊 | O(n)（每次复制） |
 | **读性能** | 极高 | 低（加锁）| 极高（无锁） |

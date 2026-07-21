@@ -40,11 +40,11 @@ module net.wdbyte.myapp {
 - `uses` / `provides`：用于服务发现机制（SPI）
 </Info>
 
-以下是源码中真实的 `module-info.java` 示例：
+下面是一个简单模块的 `module-info.java` 示例：
 
 ```java
-// /core-java-9/src/main/java/module-info.java
-module net.codingme.feature.jdk9 {
+// src/main/java/module-info.java
+module net.wdbyte.example.jdk9 {
     exports com.wdbyte.java9;
     // 如需使用 JDK 9 孵化版 HTTP 客户端，需要引入：
     // requires jdk.incubator.httpclient;

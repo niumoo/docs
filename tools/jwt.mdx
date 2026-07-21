@@ -1,7 +1,7 @@
 ---
-title: "JSON Web Token (JWT) 入门：生成与验证教程"
+title: "JSON Web Token 完整教程：JJWT 生成、验证与安全实践"
 sidebarTitle: "JWT"
-description: "学习 JWT 的三段式结构、标准 Claims、Java JJWT 库生成与验证 Token、异常处理、刷新 Token 模式以及安全注意事项。"
+description: "掌握 JWT 三段式结构与标准 Claims，使用 JJWT 0.12（Jwts.builder() 链式 API）生成和验证 Token，涵盖异常处理、Refresh Token 双 Token 模式与 RS256 非对称签名。"
 ---
 
 JWT（JSON Web Token）是一种开放标准（RFC 7519），以紧凑、自包含的方式在各方之间安全地传递信息。它被广泛用于无状态身份认证、API 授权等场景。
@@ -12,7 +12,7 @@ JWT（JSON Web Token）是一种开放标准（RFC 7519），以紧凑、自包�
 
 一个 JWT 由三部分组成，用 `.` 分隔：
 
-```
+```text
 eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9
 .eyJzdWIiOiJ1c2VyMTIzIiwibmFtZSI6ImFMYW5nIiwiaWF0IjoxNjk2MDAwMDAwfQ
 .SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c
@@ -245,7 +245,7 @@ public class JwtUtils {
 
 Access Token 应设置较短的有效期（如 30 分钟），Refresh Token 有效期较长（如 7 天）但只用于换取新的 Access Token。
 
-```
+```text
 客户端                         服务器
   │                              │
   │── POST /login ──────────────→│

@@ -269,8 +269,14 @@ public class AuthInterceptor implements HandlerInterceptor {
         }
 
         String token = authHeader.substring(TOKEN_PREFIX.length());
-        // TODO: 调用 TokenService 验证 token 有效性，并将用户信息放入请求属性
+        // 在此替换为实际的 Token 验证逻辑，例如解析 JWT、查询缓存等。
+        // 示例：使用 TokenService 验证令牌并将用户信息绑定到请求
         // UserInfo userInfo = tokenService.validate(token);
+        // if (userInfo == null) {
+        //     response.setStatus(HttpStatus.UNAUTHORIZED.value());
+        //     response.getWriter().write("{\"code\":401,\"message\":\"Token 无效或已过期\"}");
+        //     return false;
+        // }
         // request.setAttribute("currentUser", userInfo);
 
         return true;
